@@ -7,6 +7,7 @@
 package org.mozilla.fenix.safariplayer
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -71,8 +72,20 @@ object SafariPlayerBridge {
     private const val ACTION_SET_RATE = "setRate"
     private const val ACTION_TOGGLE_MUTE = "toggleMute"
 
+    private const val MAX_PENDING_COMMANDS = 8
+
     private val logger = Logger("SafariPlayerBridge")
     private val ports = ConcurrentHashMap<String, Port>()
+
+    // The content script may report state before the host has announced the
+    // active session (the store-driven fullscreen callback and the web
+    // extension message race each other). Keep the latest message per session
+    // so that it can be replayed once the session becomes active.
+    private val lastMessages = ConcurrentHashMap<String, JSONObject>()
+
+    // Commands issued before the native messaging port of the active session
+    // was connected are queued and flushed on connect instead of being lost.
+    private val pendingCommands = ConcurrentLinkedQueue<JSONObject>()
 
     private val _state = MutableStateFlow(SafariPlayerState())
 
@@ -96,13 +109,13 @@ object SafariPlayerBridge {
         if (installed) {
             return
         }
-        installed = true
 
         engine.installBuiltInWebExtension(
             id = EXTENSION_ID,
             url = EXTENSION_URL,
             onSuccess = { webExtension ->
                 extension = webExtension
+                installed = true
                 logger.debug("Installed built-in extension $EXTENSION_ID")
                 store.flowScoped(dispatcher = Dispatchers.Main) { flow ->
                     flow
@@ -147,18 +160,30 @@ object SafariPlayerBridge {
     /**
      * Marks the provided session as the session owning the fullscreen player.
      *
+     * Any state message already received for that session is replayed
+     * immediately, which makes the overlay appear even when the web extension
+     * was faster than the store driven fullscreen callback.
+     *
      * @param sessionId The browser session (tab) id, or null when no player is active.
      */
     fun setActiveSession(sessionId: String?) {
         activeSessionId = sessionId
+        if (sessionId != null) {
+            lastMessages[sessionId]?.let { message -> applyMessage(message) }
+        }
     }
 
     /** Mirrors a message received on a native messaging port into [state]. */
     fun onPortMessage(sessionId: String, message: Any) {
+        val json = message as? JSONObject ?: return
+        lastMessages[sessionId] = json
         if (sessionId != activeSessionId) {
             return
         }
-        val json = message as? JSONObject ?: return
+        applyMessage(json)
+    }
+
+    private fun applyMessage(json: JSONObject) {
         val current = _state.value
         when (json.optString("type")) {
             "activate", "state" -> _state.value = current.updatedFrom(json)
@@ -170,6 +195,13 @@ object SafariPlayerBridge {
     /** Registers the port connected by a content script of the given session. */
     fun onPortConnected(sessionId: String, port: Port) {
         ports[sessionId] = port
+        if (sessionId != activeSessionId) {
+            return
+        }
+        while (true) {
+            val message = pendingCommands.poll() ?: break
+            port.postMessage(message)
+        }
     }
 
     /** Removes the port of the given session if it is still the known one. */
@@ -177,12 +209,17 @@ object SafariPlayerBridge {
         val current = ports[sessionId]
         if (current === port) {
             ports.remove(sessionId)
+            if (sessionId == activeSessionId) {
+                _state.value = SafariPlayerState()
+                pendingCommands.clear()
+            }
         }
     }
 
     /** Clears the reported playback state. */
     fun reset() {
         _state.value = SafariPlayerState()
+        pendingCommands.clear()
     }
 
     /** Toggles between playing and pausing the fullscreen video. */
@@ -212,12 +249,20 @@ object SafariPlayerBridge {
     }
 
     private fun sendCommand(action: String, value: Double? = null) {
-        val port = activeSessionId?.let { ports[it] } ?: return
         val message = JSONObject()
             .put("type", "command")
             .put("action", action)
         if (value != null) {
             message.put("value", value)
+        }
+
+        val port = activeSessionId?.let { ports[it] }
+        if (port == null) {
+            pendingCommands.offer(message)
+            while (pendingCommands.size > MAX_PENDING_COMMANDS) {
+                pendingCommands.poll()
+            }
+            return
         }
         port.postMessage(message)
     }

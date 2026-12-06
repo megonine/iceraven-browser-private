@@ -362,6 +362,7 @@ abstract class BaseBrowserFragment :
     private var pipFeature: PictureInPictureFeature? = null
 
     private var safariPlayerOverlayView: ComposeView? = null
+    private var safariPlayerSessionId: String? = null
 
     var customTabSessionId: String? = null
         private set
@@ -2442,6 +2443,7 @@ abstract class BaseBrowserFragment :
         val hostActivity = activity ?: return
 
         SafariPlayerBridge.setActiveSession(tab.id)
+        safariPlayerSessionId = tab.id
         tab.engineState.engineSession?.let { engineSession ->
             SafariPlayerBridge.registerSession(tab.id, engineSession)
         }
@@ -2455,7 +2457,7 @@ abstract class BaseBrowserFragment :
         val overlay =
             ComposeView(requireContext()).apply {
                 setViewCompositionStrategy(
-                    ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed,
+                    ViewCompositionStrategy.DisposeOnDetachedFromWindow,
                 )
                 setContent {
                     FirefoxTheme {
@@ -2490,6 +2492,7 @@ abstract class BaseBrowserFragment :
             (overlay.parent as? ViewGroup)?.removeView(overlay)
         }
         safariPlayerOverlayView = null
+        safariPlayerSessionId = null
         SafariPlayerBridge.setActiveSession(null)
         SafariPlayerBridge.reset()
 
@@ -2520,7 +2523,7 @@ abstract class BaseBrowserFragment :
     }
 
     private fun exitSafariPlayerFullscreen() {
-        val tabId = getCurrentTab()?.id ?: customTabSessionId
+        val tabId = safariPlayerSessionId ?: getCurrentTab()?.id ?: customTabSessionId
         requireComponents.useCases.sessionUseCases.exitFullscreen(tabId)
     }
 

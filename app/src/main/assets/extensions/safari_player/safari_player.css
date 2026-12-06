@@ -1,0 +1,37 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/*
+ * Stylesheet injected by the Safari Player content script.
+ *
+ * It is packaged as a real content script stylesheet (instead of being
+ * injected as a <style> element) so that strict page Content Security
+ * Policies cannot block it. Everything is scoped to the marker class that
+ * the content script only adds while a video is in fullscreen.
+ */
+
+html.__safari_player_active video::-webkit-media-controls,
+html.__safari_player_active video::-webkit-media-controls-enclosure,
+html.__safari_player_active video::-webkit-media-controls-panel,
+html.__safari_player_active video::-webkit-media-controls-overlay-play-button,
+html.__safari_player_active video::-webkit-media-controls-start-playback-button {
+  display: none !important;
+  opacity: 0 !important;
+}
+
+html.__safari_player_active .ytp-chrome-bottom,
+html.__safari_player_active .ytp-chrome-top,
+html.__safari_player_active .ytp-gradient-top,
+html.__safari_player_active .ytp-gradient-bottom,
+html.__safari_player_active .html5-video-controls,
+html.__safari_player_active .vjs-control-bar,
+html.__safari_player_active .jw-controls,
+html.__safari_player_active .plyr__controls,
+html.__safari_player_active .vp-controls,
+html.__safari_player_active .dplayer-controller,
+html.__safari_player_active .xgplayer-controls,
+html.__safari_player_active .shaka-controls-container {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}

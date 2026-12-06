@@ -15,10 +15,8 @@
   "use strict";
 
   const NATIVE_APP = "safariPlayer";
-  const STYLE_ID = "__safari_player_fullscreen_style";
+  const ACTIVE_CLASS = "__safari_player_active";
   const STATE_INTERVAL_MS = 250;
-  const MAX_CONNECT_RETRIES = 25;
-  const CONNECT_RETRY_DELAY_MS = 120;
 
   const MEDIA_EVENTS = [
     "timeupdate",
@@ -32,7 +30,6 @@
     "seeked",
     "loadedmetadata",
     "ended",
-    "fullscreenchange",
   ];
 
   let port = null;
@@ -40,7 +37,8 @@
   let video = null;
   let stateTimer = null;
   let controlObserver = null;
-  let connectRetries = 0;
+  let originalControls = null;
+  let lastStateJson = null;
 
   function extensionApi() {
     if (typeof browser !== "undefined" && browser && browser.runtime) {
@@ -63,7 +61,13 @@
     try {
       port.postMessage(message);
     } catch (e) {
+      const deadPort = port;
       port = null;
+      try {
+        deadPort.disconnect();
+      } catch (err) {
+        /* Ignore. */
+      }
     }
   }
 
@@ -76,10 +80,13 @@
       return false;
     }
     try {
-      port = api.runtime.connectNative(NATIVE_APP);
-      port.onMessage.addListener(onNativeMessage);
-      port.onDisconnect.addListener(() => {
-        port = null;
+      const newPort = api.runtime.connectNative(NATIVE_APP);
+      port = newPort;
+      newPort.onMessage.addListener(onNativeMessage);
+      newPort.onDisconnect.addListener(() => {
+        if (port === newPort) {
+          port = null;
+        }
       });
       return true;
     } catch (e) {
@@ -88,27 +95,8 @@
     }
   }
 
-  function retryConnect() {
-    if (!active || port) {
-      return;
-    }
-    if (ensurePort()) {
-      connectRetries = 0;
-      send(buildState("activate"));
-      return;
-    }
-    if (connectRetries < MAX_CONNECT_RETRIES) {
-      connectRetries += 1;
-      setTimeout(retryConnect, CONNECT_RETRY_DELAY_MS);
-    }
-  }
-
   function currentVideo() {
-    let element =
-      document.fullscreenElement ||
-      document.webkitFullscreenElement ||
-      document.mozFullScreenElement ||
-      null;
+    const element = document.fullscreenElement || null;
     if (!element) {
       return null;
     }
@@ -140,54 +128,27 @@
     };
   }
 
-  function sendState() {
+  function sendState(force) {
     if (!active) {
       return;
     }
-    if (!port) {
-      retryConnect();
-    }
-    send(buildState("state"));
-  }
-
-  function injectStyle() {
-    if (document.getElementById(STYLE_ID)) {
+    if (!port && !ensurePort()) {
       return;
     }
-    const style = document.createElement("style");
-    style.id = STYLE_ID;
-    style.textContent = [
-      /* Hide the browser / platform native media controls. */
-      "video::-webkit-media-controls,",
-      "video::-webkit-media-controls-enclosure,",
-      "video::-webkit-media-controls-panel,",
-      "video::-webkit-media-controls-overlay-play-button,",
-      "video::-webkit-media-controls-start-playback-button",
-      "{ display: none !important; opacity: 0 !important; }",
-      /* Hide the most common site specific control overlays. */
-      ".ytp-chrome-bottom, .ytp-chrome-top, .ytp-gradient-top, .ytp-gradient-bottom,",
-      ".html5-video-controls, .vjs-control-bar, .jw-controls, .plyr__controls,",
-      ".vp-controls, .dplayer-controller, .xgplayer-controls, .shaka-controls-container,",
-      ".html5-video-player .ytp-chrome-bottom",
-      "{ opacity: 0 !important; pointer-events: none !important; }",
-    ].join(" ");
-    const target = document.head || document.documentElement;
-    if (target) {
-      target.appendChild(style);
+    const state = buildState("state");
+    const json = JSON.stringify(state);
+    if (!force && json === lastStateJson) {
+      return;
     }
-  }
-
-  function removeStyle() {
-    const style = document.getElementById(STYLE_ID);
-    if (style) {
-      style.remove();
-    }
+    lastStateJson = json;
+    send(state);
   }
 
   function disableNativeControls() {
     if (!video) {
       return;
     }
+    originalControls = !!video.controls;
     try {
       video.controls = false;
     } catch (e) {
@@ -218,15 +179,16 @@
     }
     if (video) {
       try {
-        video.controls = true;
+        video.controls = originalControls === null ? false : originalControls;
       } catch (e) {
         /* Ignore. */
       }
     }
+    originalControls = null;
   }
 
   function onMediaEvent() {
-    sendState();
+    sendState(false);
   }
 
   function attachMediaListeners() {
@@ -250,16 +212,19 @@
   function startPlayback(candidate) {
     video = candidate;
     active = true;
-    connectRetries = 0;
+    lastStateJson = null;
     ensurePort();
     send(buildState("activate"));
     disableNativeControls();
-    injectStyle();
+    const root = document.documentElement;
+    if (root) {
+      root.classList.add(ACTIVE_CLASS);
+    }
     attachMediaListeners();
     if (stateTimer) {
       clearInterval(stateTimer);
     }
-    stateTimer = setInterval(sendState, STATE_INTERVAL_MS);
+    stateTimer = setInterval(() => sendState(false), STATE_INTERVAL_MS);
   }
 
   function stopPlayback() {
@@ -269,20 +234,24 @@
     }
     detachMediaListeners();
     restoreNativeControls();
-    removeStyle();
+    const root = document.documentElement;
+    if (root) {
+      root.classList.remove(ACTIVE_CLASS);
+    }
     if (active) {
       send({ type: "deactivate" });
     }
     active = false;
     video = null;
-    connectRetries = 0;
+    lastStateJson = null;
     if (port) {
+      const closedPort = port;
+      port = null;
       try {
-        port.disconnect();
+        closedPort.disconnect();
       } catch (e) {
         /* Ignore. */
       }
-      port = null;
     }
   }
 
@@ -302,6 +271,29 @@
     seekTo(safeNumber(video.currentTime, 0) + delta);
   }
 
+  function attemptPlay() {
+    if (!video) {
+      return;
+    }
+    const attempt = video.play();
+    if (attempt && attempt.catch) {
+      attempt.catch(() => {
+        if (!video) {
+          return;
+        }
+        try {
+          video.muted = true;
+          const retry = video.play();
+          if (retry && retry.catch) {
+            retry.catch(() => {});
+          }
+        } catch (e) {
+          /* Ignore. */
+        }
+      });
+    }
+  }
+
   function onNativeMessage(message) {
     if (!message || message.type !== "command" || !video || !active) {
       return;
@@ -310,12 +302,7 @@
     try {
       switch (message.action) {
         case "play":
-          {
-            const result = video.play();
-            if (result && result.catch) {
-              result.catch(() => {});
-            }
-          }
+          attemptPlay();
           break;
         case "pause":
           video.pause();
@@ -346,14 +333,14 @@
     } catch (e) {
       /* Ignore failing playback commands. */
     }
-    sendState();
+    sendState(true);
   }
 
   function onFullscreenChange() {
     const candidate = currentVideo();
     if (candidate) {
       if (active && candidate === video) {
-        sendState();
+        sendState(true);
         return;
       }
       if (active) {
@@ -366,8 +353,7 @@
   }
 
   document.addEventListener("fullscreenchange", onFullscreenChange, true);
-  document.addEventListener("webkitfullscreenchange", onFullscreenChange, true);
-
+  window.addEventListener("pageshow", onFullscreenChange);
   window.addEventListener(
     "pagehide",
     () => {

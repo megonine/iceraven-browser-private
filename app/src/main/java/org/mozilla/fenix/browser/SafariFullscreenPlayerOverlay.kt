@@ -234,12 +234,21 @@ fun SafariFullscreenPlayerOverlay(
                             }
                         }
                         if (cancelled) {
-                            if (mode == MODE_SCRUB) {
-                                scrubTarget = null
-                                scrubbing = false
-                            } else if (mode == MODE_DISMISS) {
-                                dismissOffset = 0f
-                                onTransform(zoom, 0f)
+                            when (mode) {
+                                MODE_SCRUB -> {
+                                    scrubTarget = null
+                                    scrubbing = false
+                                }
+                                MODE_DISMISS -> {
+                                    dismissOffset = 0f
+                                    onTransform(zoom, 0f)
+                                    onTransformSettled(zoom)
+                                }
+                                MODE_PINCH -> {
+                                    onTransform(zoom, 0f)
+                                    onTransformSettled(zoom)
+                                }
+                                else -> Unit
                             }
                         } else {
                             when (mode) {
@@ -265,6 +274,7 @@ fun SafariFullscreenPlayerOverlay(
                                             else -> zoom
                                         }
                                     onTransform(zoom, 0f)
+                                    onTransformSettled(zoom)
                                 }
                                 else -> Unit
                             }
@@ -391,7 +401,7 @@ fun SafariFullscreenPlayerOverlay(
         }
 
         AnimatedVisibility(
-            visible = controlsVisible && scrubTarget == null,
+            visible = controlsVisible && (scrubTarget == null || scrubbing),
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = fadeIn(),
             exit = fadeOut(),
@@ -416,9 +426,7 @@ fun SafariFullscreenPlayerOverlay(
                     },
                     onScrub = { fraction ->
                         val duration = state.duration.coerceAtLeast(0.0)
-                        val target = fraction.toDouble() * duration
-                        scrubTarget = target
-                        SafariPlayerBridge.seekTo(target)
+                        scrubTarget = fraction.toDouble() * duration
                     },
                     onScrubEnd = {
                         scrubTarget?.let { target -> SafariPlayerBridge.seekTo(target) }
@@ -591,21 +599,28 @@ private fun GlassScrubber(
                 .onSizeChanged { trackWidth = it.width.coerceAtLeast(1) }
                 .pointerInput(Unit) {
                     awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        onScrubStart()
-                        onScrub((down.position.x / trackWidth.toFloat()).coerceIn(0f, 1f))
-                        down.consume()
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val pressed = event.changes.filter { it.pressed }
-                            if (pressed.isEmpty()) {
-                                break
+                        var started = false
+                        try {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            onScrubStart()
+                            started = true
+                            onScrub((down.position.x / trackWidth.toFloat()).coerceIn(0f, 1f))
+                            down.consume()
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) {
+                                    break
+                                }
+                                val change = pressed.first()
+                                onScrub((change.position.x / trackWidth.toFloat()).coerceIn(0f, 1f))
+                                change.consume()
                             }
-                            val change = pressed.first()
-                            onScrub((change.position.x / trackWidth.toFloat()).coerceIn(0f, 1f))
-                            change.consume()
+                        } finally {
+                            if (started) {
+                                onScrubEnd()
+                            }
                         }
-                        onScrubEnd()
                     }
                 },
     ) {
