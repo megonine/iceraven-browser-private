@@ -172,13 +172,18 @@ jobs:
           set -euo pipefail
           SDK_ROOT="$HOME/android-sdk/android-sdk-linux"
           BUILD_TOOLS="$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -1)"
+          # Newer build-tools only ship aapt2; fall back to it when aapt is absent.
+          AAPT="$BUILD_TOOLS/aapt"
+          if [ ! -x "$AAPT" ]; then AAPT="$BUILD_TOOLS/aapt2"; fi
           echo "--- R8 mapping file (proves minification ran) ---"
           ls -lh gradle/build/app/outputs/mapping/forkRelease/mapping.txt || true
           for apk in dist-release/*.apk; do
             echo "=== $apk ==="
-            "$BUILD_TOOLS/aapt" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code)" || true
-            if "$BUILD_TOOLS/aapt" dump badging "$apk" | grep -q "application-debuggable"; then
-              echo "WARNING: $apk is debuggable"
+            if [ -x "$AAPT" ]; then
+              "$AAPT" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code)" || true
+              if "$AAPT" dump badging "$apk" | grep -q "application-debuggable"; then
+                echo "WARNING: $apk is debuggable"
+              fi
             fi
             if ! unzip -l "$apk" | grep -q "assets/extensions/safari_player/safari_player_content.js"; then
               echo "ERROR: built-in Safari player extension assets missing from $apk"
@@ -196,6 +201,7 @@ jobs:
           df -h /
 
       - name: Upload release APKs
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: iceraven-safari-forkRelease-apks
