@@ -146,17 +146,15 @@ internal class HomeToolbarComposable(
                     it.editState.query.current.isEmpty()
                 }
                 .value
-        return remember(isSearching, queryWasPrefilled, queryIsEmpty) {
-            homepageToolbarColors(
-                isPrivateMode = browsingModeManager.mode.isPrivate,
-                shouldUseEdgeToEdgeColors =
-                    if (settings.enableHomepageTrendingRecentSearch) {
-                        !isSearching
-                    } else {
-                        !isSearching || (queryIsEmpty && !queryWasPrefilled)
-                    },
-            )
-        }
+        return homepageToolbarColors(
+            isPrivateMode = browsingModeManager.mode.isPrivate,
+            shouldUseEdgeToEdgeColors =
+                if (settings.enableHomepageTrendingRecentSearch) {
+                    !isSearching
+                } else {
+                    !isSearching || (queryIsEmpty && !queryWasPrefilled)
+                },
+        )
     }
 
     @Composable

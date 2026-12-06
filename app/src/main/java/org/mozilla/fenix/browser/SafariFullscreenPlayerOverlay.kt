@@ -193,6 +193,7 @@ fun SafariFullscreenPlayerOverlay(
                         var totalDrag = Offset.Zero
                         var pinchStartDistance = 0f
                         var zoomAtPinchStart = 1f
+                        var maxZoom = 1f
                         var lastScrubSend = 0L
                         var cancelled = false
                         while (true) {
@@ -208,7 +209,7 @@ fun SafariFullscreenPlayerOverlay(
                             // Read the current playback state without subscribing
                             // the composition to it.
                             val currentState = SafariPlayerBridge.state.value
-                            val maxZoom =
+                            maxZoom =
                                 fillScale(
                                     currentState.videoWidth,
                                     currentState.videoHeight,
