@@ -2502,11 +2502,11 @@ abstract class BaseBrowserFragment :
         }
     }
 
-    private fun applySafariPlayerTransform(scale: Float, translationY: Float) {
+    private fun applySafariPlayerTransform(scale: Float, offsetY: Float) {
         binding.engineView.asView().apply {
             scaleX = scale
             scaleY = scale
-            translationY = translationY
+            translationY = offsetY
         }
     }
 
