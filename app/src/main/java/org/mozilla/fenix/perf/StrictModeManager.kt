@@ -253,6 +253,14 @@ private fun StrictMode.ThreadPolicy.Builder.penaltyDeathWithIgnores(
         return this
     }
 
+    // Some Android emulators (e.g. LDPlayer) inject their own code into the
+    // Android framework which performs disk I/O from within framework calls on
+    // StrictMode checked threads. We cannot fix code we don't own, so keep
+    // logging violations but disable the fatal penalty on such emulators.
+    if (isEmulatorFrameworkWithStrictModeViolations()) {
+        return this
+    }
+
     // If we want to apply ignores based on stack trace contents to APIs below P, we can use this methodology:
     // https://medium.com/@tokudu/how-to-whitelist-strictmode-violations-on-android-based-on-stacktrace-eb0018e909aa
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
@@ -265,4 +273,21 @@ private fun StrictMode.ThreadPolicy.Builder.penaltyDeathWithIgnores(
     }
 
     return this
+}
+
+/**
+ * Returns true when the device runs an Android emulator that injects its own
+ * framework code which violates StrictMode from within framework calls.
+ *
+ * LDPlayer adds an `android.util.LdUtils` class that reads configuration files
+ * during permission checks. Those reads happen on threads checked by StrictMode
+ * and would otherwise crash debug builds with a penalty death.
+ */
+private fun isEmulatorFrameworkWithStrictModeViolations(): Boolean {
+    return try {
+        Class.forName("android.util.LdUtils")
+        true
+    } catch (exception: ClassNotFoundException) {
+        false
+    }
 }
