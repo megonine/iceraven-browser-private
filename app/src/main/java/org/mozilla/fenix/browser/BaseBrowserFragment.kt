@@ -2446,7 +2446,7 @@ abstract class BaseBrowserFragment :
             SafariPlayerBridge.registerSession(tab.id, engineSession)
         }
 
-        val engineView = binding.engineView
+        val engineView = binding.engineView.asView()
         val viewportWidth = engineView.width.takeIf { it > 0 } ?: binding.browserWindow.width
         val viewportHeight = engineView.height.takeIf { it > 0 } ?: binding.browserWindow.height
         val pipAvailable =
@@ -2493,7 +2493,7 @@ abstract class BaseBrowserFragment :
         SafariPlayerBridge.setActiveSession(null)
         SafariPlayerBridge.reset()
 
-        _binding?.engineView?.let { engineView ->
+        _binding?.engineView?.asView()?.let { engineView ->
             engineView.animate().cancel()
             engineView.scaleX = 1f
             engineView.scaleY = 1f
@@ -2503,17 +2503,17 @@ abstract class BaseBrowserFragment :
     }
 
     private fun applySafariPlayerTransform(scale: Float, translationY: Float) {
-        binding.engineView.apply {
+        binding.engineView.asView().apply {
             scaleX = scale
             scaleY = scale
             translationY = translationY
         }
     }
 
-    private fun settleSafariPlayerTransform() {
-        binding.engineView.animate()
-            .scaleX(1f)
-            .scaleY(1f)
+    private fun settleSafariPlayerTransform(scale: Float) {
+        binding.engineView.asView().animate()
+            .scaleX(scale)
+            .scaleY(scale)
             .translationY(0f)
             .setDuration(SAFARI_PLAYER_TRANSFORM_SETTLE_MS)
             .start()

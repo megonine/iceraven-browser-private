@@ -15,7 +15,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,7 +80,7 @@ import org.mozilla.fenix.safariplayer.SafariPlayerBridge
  * @param viewportHeight Height of the underlying engine view in pixels.
  * @param pipAvailable Whether the host activity supports Picture-in-Picture.
  * @param onTransform Applies a scale/translation transform to the engine view.
- * @param onTransformSettled Animates the engine view back to its resting transform.
+ * @param onTransformSettled Animates the engine view back to the provided resting scale.
  * @param onDismiss Called when a swipe down gesture should close fullscreen.
  * @param onClose Called when the close button is pressed.
  * @param onPictureInPicture Called when the Picture-in-Picture button is pressed.
@@ -92,7 +91,7 @@ fun SafariFullscreenPlayerOverlay(
     viewportHeight: Int,
     pipAvailable: Boolean,
     onTransform: (Float, Float) -> Unit,
-    onTransformSettled: () -> Unit,
+    onTransformSettled: (Float) -> Unit,
     onDismiss: () -> Unit,
     onClose: () -> Unit,
     onPictureInPicture: () -> Unit,
@@ -255,7 +254,7 @@ fun SafariFullscreenPlayerOverlay(
                                     } else {
                                         dismissOffset = 0f
                                         onTransform(zoom, 0f)
-                                        onTransformSettled()
+                                        onTransformSettled(zoom)
                                     }
                                 }
                                 MODE_PINCH -> {
@@ -501,7 +500,7 @@ fun SafariFullscreenPlayerOverlay(
                     Modifier
                         .fillMaxSize()
                         .pointerInput(Unit) {
-                            detectTapGestures { menuExpanded = false }
+                            detectTapGestures(onTap = { menuExpanded = false })
                         },
             )
             Column(
@@ -591,25 +590,23 @@ private fun GlassScrubber(
                 .height(32.dp)
                 .onSizeChanged { trackWidth = it.width.coerceAtLeast(1) }
                 .pointerInput(Unit) {
-                    detectTapGestures { position ->
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
                         onScrubStart()
-                        onScrub((position.x / trackWidth.toFloat()).coerceIn(0f, 1f))
+                        onScrub((down.position.x / trackWidth.toFloat()).coerceIn(0f, 1f))
+                        down.consume()
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) {
+                                break
+                            }
+                            val change = pressed.first()
+                            onScrub((change.position.x / trackWidth.toFloat()).coerceIn(0f, 1f))
+                            change.consume()
+                        }
                         onScrubEnd()
                     }
-                }
-                .pointerInput(Unit) {
-                    detectDragGestures(
-                        onDragStart = { position ->
-                            onScrubStart()
-                            onScrub((position.x / trackWidth.toFloat()).coerceIn(0f, 1f))
-                        },
-                        onDrag = { change, _ ->
-                            change.consume()
-                            onScrub((change.position.x / trackWidth.toFloat()).coerceIn(0f, 1f))
-                        },
-                        onDragEnd = { onScrubEnd() },
-                        onDragCancel = { onScrubEnd() },
-                    )
                 },
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
