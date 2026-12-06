@@ -257,6 +257,13 @@ android {
         debug {
             assets.srcDirs += ['src/androidTest/appAssets']
         }
+        // The benchmark build type is used for macrobenchmarks and for generating the
+        // baseline profile. It exercises a release-like app, so it needs the same
+        // variant-only resources (launcher icons, wordmarks, widget previews, the
+        // addons menu, ...) as the forkRelease build type.
+        benchmark {
+            res.srcDirs += 'src/forkRelease/res'
+        }
         if (project.hasProperty("testBuildType")) {
             named(project.property("testBuildType")) {
                 assets.srcDirs += ['src/androidTest/appAssets']
