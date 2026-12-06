@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -34,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CollectionItemInfo
@@ -45,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.tooling.preview.PreviewParameter
 import androidx.compose.ui.tooling.preview.PreviewParameterProvider
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import mozilla.components.compose.base.annotation.FlexibleWindowLightDarkPreview
@@ -255,90 +258,71 @@ private fun TabGroupOptionButton(
 }
 
 /**
- * Determines the dimensions of the group thumbnails, which should each occupy one quarter of a thumbnail's size, by
- * halving each dimension and subtracting the required padding. Returns the results as a Pair with the first element the
- * width in Dp and the second element the height in Dp.
+ * Default requested decode size for a single tab-group thumbnail, in dp.
+ *
+ * The tab group card positions four thumbnails in a 2x2 grid; this is only a bitmap
+ * decode hint and does not affect layout.
  */
-private val BoxWithConstraintsScope.groupThumbnailDimens: ThumbnailDimensions
-    @ReadOnlyComposable
-    @Composable
-    get() {
-        return ThumbnailDimensions(
-            width = Width((this.maxWidth - FirefoxTheme.layout.space.static25) / 2),
-            height = Height((this.maxHeight - FirefoxTheme.layout.space.static25) / 2),
-        )
-    }
-
-private val BoxWithConstraintsScope.groupThumbnailSizePx: Int
-    @ReadOnlyComposable
-    @Composable
-    get() {
-        return with(LocalDensity.current) {
-            maxOf(groupThumbnailDimens.width, groupThumbnailDimens.height).roundToPx()
-        }
-    }
+private const val TAB_GROUP_THUMBNAIL_DECODE_SIZE_DP = 72
 
 /**
- * Renders up to 4 Tab thumbnails in a 2x2 grid. Note that the aspect ratio is not set because these thumbnails size
- * themselves to fit the available space.
+ * Renders up to 4 Tab thumbnails in a 2x2 grid.
+ *
+ * The grid is laid out in a single [Layout] pass: the available size is measured once
+ * and each child is measured with a fixed quarter-size constraint. This replaces the
+ * previous `BoxWithConstraints` implementation, which is a `SubcomposeLayout` and
+ * therefore ran an extra deferred subcomposition for every tab group card that
+ * scrolled into the tabs tray.
  *
  * @param thumbnails: List of thumbnails. May be empty, or up to size 4.
  * @param modifier: Modifier parameter
  * @param containerColor: Background Color of the thumbnails grid.
+ * @param decodeSizePx: Requested bitmap decode size for each thumbnail, in pixels.
  */
 @Composable
 fun ThumbnailsGridView(
     thumbnails: List<TabThumbnailImageData>,
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHighest,
+    decodeSizePx: Int = with(LocalDensity.current) { TAB_GROUP_THUMBNAIL_DECODE_SIZE_DP.dp.roundToPx() },
 ) {
-    BoxWithConstraints {
-        val groupThumbnailDimens = groupThumbnailDimens
-        val thumbnailSizePx = groupThumbnailSizePx
-        Column(
-            modifier = modifier.fillMaxWidth().background(color = containerColor),
-            verticalArrangement = Arrangement.spacedBy(FirefoxTheme.layout.space.static25),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(FirefoxTheme.layout.space.static25),
-            ) {
-                TabGroupThumbnail(
-                    tabThumbnailImageData = thumbnails.getOrNull(TOP_START_THUMBNAIL_INDEX),
-                    thumbnailSizePx = thumbnailSizePx,
-                    modifier =
-                        Modifier.width(groupThumbnailDimens.width)
-                            .height(groupThumbnailDimens.height)
-                            .testTag(TabsTrayTestTag.TAB_GROUP_THUMBNAIL_FIRST),
-                )
-                TabGroupThumbnail(
-                    tabThumbnailImageData = thumbnails.getOrNull(TOP_END_THUMBNAIL_INDEX),
-                    thumbnailSizePx = thumbnailSizePx,
-                    modifier =
-                        Modifier.width(groupThumbnailDimens.width)
-                            .height(groupThumbnailDimens.height)
-                            .testTag(TabsTrayTestTag.TAB_GROUP_THUMBNAIL_SECOND),
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(FirefoxTheme.layout.space.static25),
-            ) {
-                TabGroupThumbnail(
-                    tabThumbnailImageData = thumbnails.getOrNull(BOTTOM_START_THUMBNAIL_INDEX),
-                    thumbnailSizePx = thumbnailSizePx,
-                    modifier =
-                        Modifier.width(groupThumbnailDimens.width)
-                            .height(groupThumbnailDimens.height)
-                            .testTag(TabsTrayTestTag.TAB_GROUP_THUMBNAIL_THIRD),
-                )
-                TabGroupThumbnail(
-                    tabThumbnailImageData = thumbnails.getOrNull(BOTTOM_END_THUMBNAIL_INDEX),
-                    thumbnailSizePx = thumbnailSizePx,
-                    modifier =
-                        Modifier.width(groupThumbnailDimens.width)
-                            .height(groupThumbnailDimens.height)
-                            .testTag(TabsTrayTestTag.TAB_GROUP_THUMBNAIL_FOURTH),
+    val gapPx = with(LocalDensity.current) { FirefoxTheme.layout.space.static25.roundToPx() }
+    Layout(
+        modifier = modifier.fillMaxSize().background(color = containerColor),
+        content = {
+            TabGroupThumbnail(
+                tabThumbnailImageData = thumbnails.getOrNull(TOP_START_THUMBNAIL_INDEX),
+                thumbnailSizePx = decodeSizePx,
+                modifier = Modifier.testTag(TabsTrayTestTag.TAB_GROUP_THUMBNAIL_FIRST),
+            )
+            TabGroupThumbnail(
+                tabThumbnailImageData = thumbnails.getOrNull(TOP_END_THUMBNAIL_INDEX),
+                thumbnailSizePx = decodeSizePx,
+                modifier = Modifier.testTag(TabsTrayTestTag.TAB_GROUP_THUMBNAIL_SECOND),
+            )
+            TabGroupThumbnail(
+                tabThumbnailImageData = thumbnails.getOrNull(BOTTOM_START_THUMBNAIL_INDEX),
+                thumbnailSizePx = decodeSizePx,
+                modifier = Modifier.testTag(TabsTrayTestTag.TAB_GROUP_THUMBNAIL_THIRD),
+            )
+            TabGroupThumbnail(
+                tabThumbnailImageData = thumbnails.getOrNull(BOTTOM_END_THUMBNAIL_INDEX),
+                thumbnailSizePx = decodeSizePx,
+                modifier = Modifier.testTag(TabsTrayTestTag.TAB_GROUP_THUMBNAIL_FOURTH),
+            )
+        },
+    ) { measurables, constraints ->
+        val thumbnailWidth = ((constraints.maxWidth - gapPx) / 2).coerceAtLeast(0)
+        val thumbnailHeight = ((constraints.maxHeight - gapPx) / 2).coerceAtLeast(0)
+        val childConstraints = Constraints.fixed(thumbnailWidth, thumbnailHeight)
+        val placeables = measurables.map { measurable -> measurable.measure(childConstraints) }
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            placeables.forEachIndexed { index, placeable ->
+                val column = index % 2
+                val row = index / 2
+                placeable.place(
+                    x = column * (thumbnailWidth + gapPx),
+                    y = row * (thumbnailHeight + gapPx),
                 )
             }
         }
@@ -637,17 +621,3 @@ internal fun fakeThumbnails(limit: Int = 4): List<TabThumbnailImageData> {
         .subList(0, limit)
 }
 
-@JvmInline private value class Width(val width: Dp)
-
-@JvmInline private value class Height(val height: Dp)
-
-@JvmInline
-private value class ThumbnailDimensions(private val dimensions: Pair<Width, Height>) {
-    constructor(width: Width, height: Height) : this(width to height)
-
-    val width: Dp
-        get() = this.dimensions.first.width
-
-    val height: Dp
-        get() = this.dimensions.second.height
-}

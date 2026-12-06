@@ -6,7 +6,9 @@ package org.mozilla.fenix.benchmark.utils
 
 import androidx.core.net.toUri
 
-const val TARGET_PACKAGE = "org.mozilla.fenix"
+// Iceraven fork: the app applicationId is io.github.forkmaintainers (the benchmark
+// build type appends ".fenix"), not org.mozilla.fenix as in upstream Fenix.
+const val TARGET_PACKAGE = "io.github.forkmaintainers.fenix"
 const val DEFAULT_ITERATIONS = 5
 // Extra to enable or disable TabsTray animation
 const val EXTRA_TAB_TRAY_ANIMATION = "EXTRA_TAB_TRAY_ANIMATION"
