@@ -1,0 +1,71 @@
+name: Build Safari Player APK
+
+# Cloud build of the modified Iceraven browser so that no local Android SDK /
+# Android Studio installation is required. Builds the `forkDebug` variant and
+# publishes the ABI split APKs (including the x86_64 one used by LDPlayer).
+
+on:
+  push:
+    branches:
+      - safari-player
+      - iceraven
+  workflow_dispatch:
+
+concurrency:
+  group: safari-player-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build forkDebug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: 'true'
+          fetch-depth: 0
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          java-version: 17
+          distribution: temurin
+
+      - name: Install Android SDK with pieces Gradle skips
+        run: ./automation/iceraven/install-sdk.sh
+
+      - name: Inspect memory
+        run: free -h
+
+      - name: Patch on the fly
+        run: |
+          ./automation/iceraven/patch_android_components.sh
+          ./automation/iceraven/setup_venv.sh
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build forkDebug variant of app
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=4g -Xms1g -Xmx7g -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dev/stderr"
+        run: |
+          /usr/bin/time -v ./gradlew app:assembleForkDebug --stacktrace --no-daemon
+
+      - name: List APK outputs
+        if: always()
+        run: |
+          /usr/bin/ls -alh gradle/build/app/outputs/apk/forkDebug/ || true
+          /usr/bin/find gradle/build/app/outputs -name '*.apk' -printf '%p %s bytes\n' || true
+
+      - name: Upload debug APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: iceraven-safari-forkDebug-apks
+          path: gradle/build/app/outputs/apk/forkDebug/*.apk
+          if-no-files-found: error
+          retention-days: 14

@@ -138,6 +138,7 @@ import org.mozilla.fenix.perf.runBlockingIncrement
 import org.mozilla.fenix.privacyreport.PrivacyReportWorkerFactory
 import org.mozilla.fenix.push.PushFxaIntegration
 import org.mozilla.fenix.push.WebPushEngineIntegration
+import org.mozilla.fenix.safariplayer.SafariPlayerBridge
 import org.mozilla.fenix.session.VisibilityLifecycleCallback
 import org.mozilla.fenix.settings.doh.DefaultDohSettingsProvider
 import org.mozilla.fenix.settings.doh.DohSettingsProvider
@@ -953,6 +954,10 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
                 },
                 onUpdatePermissionRequest = components.addonUpdater::onUpdatePermissionRequest,
             )
+
+            // Installs the built-in Safari style fullscreen video player extension and wires
+            // up native messaging handlers for browser sessions.
+            SafariPlayerBridge.install(components.core.engine, components.core.store)
         } catch (e: UnsupportedOperationException) {
             logger.error("Failed to initialize web extension support", e)
         }

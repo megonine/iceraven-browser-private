@@ -8,6 +8,7 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -31,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.content.getSystemService
@@ -253,6 +255,7 @@ import org.mozilla.fenix.tabgroups.strip.redux.TabGroupsStripMiddleware
 import org.mozilla.fenix.tabgroups.strip.redux.TabGroupsStripStore
 import org.mozilla.fenix.tabstray.ext.toDisplayTitle
 import org.mozilla.fenix.tabstray.redux.state.Page
+import org.mozilla.fenix.safariplayer.SafariPlayerBridge
 import org.mozilla.fenix.theme.FirefoxTheme
 import org.mozilla.fenix.theme.ThemeManager
 import org.mozilla.fenix.utils.allowUndo
@@ -357,6 +360,8 @@ abstract class BaseBrowserFragment :
     }
 
     private var pipFeature: PictureInPictureFeature? = null
+
+    private var safariPlayerOverlayView: ComposeView? = null
 
     var customTabSessionId: String? = null
         private set
@@ -2370,6 +2375,7 @@ abstract class BaseBrowserFragment :
 
     final override fun onPictureInPictureModeChanged(isInPipMode: Boolean) {
         if (isInPipMode) MediaState.pictureInPicture.record(NoExtras())
+        safariPlayerOverlayView?.visibility = if (isInPipMode) View.GONE else View.VISIBLE
         pipFeature?.onPictureInPictureModeChanged(isInPipMode)
     }
 
@@ -2408,6 +2414,7 @@ abstract class BaseBrowserFragment :
             expandBrowserView()
 
             MediaState.fullscreen.record(NoExtras())
+            showSafariPlayerOverlay()
         } else {
             activity.exitImmersiveMode(
                 unregisterOnApplyWindowInsetsListener = binding.engineView::removeWindowInsetsListener
@@ -2421,7 +2428,100 @@ abstract class BaseBrowserFragment :
                 }
             }
             collapseBrowserView()
+            hideSafariPlayerOverlay()
         }
+    }
+
+    /** Mounts the Safari style fullscreen video player overlay above the engine view. */
+    @VisibleForTesting
+    internal fun showSafariPlayerOverlay() {
+        if (safariPlayerOverlayView != null) {
+            return
+        }
+        val tab = getCurrentTab() ?: return
+        val hostActivity = activity ?: return
+
+        SafariPlayerBridge.setActiveSession(tab.id)
+        tab.engineState.engineSession?.let { engineSession ->
+            SafariPlayerBridge.registerSession(tab.id, engineSession)
+        }
+
+        val engineView = binding.engineView
+        val viewportWidth = engineView.width.takeIf { it > 0 } ?: binding.browserWindow.width
+        val viewportHeight = engineView.height.takeIf { it > 0 } ?: binding.browserWindow.height
+        val pipAvailable =
+            hostActivity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+        val overlay =
+            ComposeView(requireContext()).apply {
+                setViewCompositionStrategy(
+                    ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed,
+                )
+                setContent {
+                    FirefoxTheme {
+                        SafariFullscreenPlayerOverlay(
+                            viewportWidth = viewportWidth,
+                            viewportHeight = viewportHeight,
+                            pipAvailable = pipAvailable,
+                            onTransform = ::applySafariPlayerTransform,
+                            onTransformSettled = ::settleSafariPlayerTransform,
+                            onDismiss = ::exitSafariPlayerFullscreen,
+                            onClose = ::exitSafariPlayerFullscreen,
+                            onPictureInPicture = { pipFeature?.enterPipModeCompat() },
+                        )
+                    }
+                }
+            }
+
+        binding.browserWindow.addView(
+            overlay,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        safariPlayerOverlayView = overlay
+    }
+
+    /** Removes the Safari style fullscreen video player overlay and resets all transforms. */
+    @VisibleForTesting
+    internal fun hideSafariPlayerOverlay() {
+        safariPlayerOverlayView?.let { overlay ->
+            (overlay.parent as? ViewGroup)?.removeView(overlay)
+        }
+        safariPlayerOverlayView = null
+        SafariPlayerBridge.setActiveSession(null)
+        SafariPlayerBridge.reset()
+
+        _binding?.engineView?.let { engineView ->
+            engineView.animate().cancel()
+            engineView.scaleX = 1f
+            engineView.scaleY = 1f
+            engineView.translationX = 0f
+            engineView.translationY = 0f
+        }
+    }
+
+    private fun applySafariPlayerTransform(scale: Float, translationY: Float) {
+        binding.engineView.apply {
+            scaleX = scale
+            scaleY = scale
+            translationY = translationY
+        }
+    }
+
+    private fun settleSafariPlayerTransform() {
+        binding.engineView.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .translationY(0f)
+            .setDuration(SAFARI_PLAYER_TRANSFORM_SETTLE_MS)
+            .start()
+    }
+
+    private fun exitSafariPlayerFullscreen() {
+        val tabId = getCurrentTab()?.id ?: customTabSessionId
+        requireComponents.useCases.sessionUseCases.exitFullscreen(tabId)
     }
 
     @VisibleForTesting(otherwise = VisibleForTesting.PROTECTED)
@@ -2534,6 +2634,7 @@ abstract class BaseBrowserFragment :
         awesomeBarComposable = null
         browserNavigationBar = null
         browserTabStrip = null
+        hideSafariPlayerOverlay()
         blackScreenOverlay = null
         _binding = null
     }
@@ -2560,6 +2661,7 @@ abstract class BaseBrowserFragment :
         private const val REQUEST_CODE_PROMPT_PERMISSIONS = 2
         private const val REQUEST_CODE_APP_PERMISSIONS = 3
         private const val LAST_SAVED_GENERATED_PASSWORD = "last_saved_generated_password"
+        private const val SAFARI_PLAYER_TRANSFORM_SETTLE_MS = 220L
     }
 
     override fun onAccessibilityStateChanged(enabled: Boolean) {
