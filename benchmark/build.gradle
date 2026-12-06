@@ -44,20 +44,29 @@ android {
     }
 }
 
-// Gradle 9 refuses to resolve the app's runtime classpath for managed-device tests when
-// both the standalone mozilla.telemetry:glean-native artifact and the copy bundled inside
-// geckoview-omni provide the same capability. The app build resolves this by excluding the
-// standalone module in components/browser/engine-gecko/build.gradle; the benchmark module's
-// benchmarkTestedApks configuration bypasses that, so pick the bundled geckoview provider here.
+// Gradle 9 rejects the app's runtime classpath for managed-device tests when both the
+// standalone mozilla.telemetry:glean-native artifact and the copy bundled inside
+// geckoview-omni provide the same capability. The conventions plugin resolves this for
+// com.android.library / com.android.application projects (configureGleanVersionResolution in
+// plugins/conventions/.../ProjectPlugin.kt), but that rule is not installed for this
+// com.android.test module, so mirror it here.
 configurations.configureEach {
     resolutionStrategy.capabilitiesResolution.withCapability("org.mozilla.telemetry:glean-native") {
-        def candidate = candidates.find { candidate ->
-            candidate instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier &&
-                candidate.module == "glean-native"
+        // Candidates are ComponentVariantIdentifier instances, so inspect candidate.id.
+        def toBeSelected = candidates.find { candidate ->
+            def id = candidate.id
+            if (id instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier) {
+                id.projectName.contains("geckoview")
+            } else if (id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier) {
+                id.module.contains("geckoview")
+            } else {
+                false
+            }
         }
-        if (candidate != null) {
-            select(candidate)
+        if (toBeSelected != null) {
+            select(toBeSelected)
         }
+        because("use GeckoView Glean instead of standalone Glean")
     }
 }
 

@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.Role
@@ -181,6 +182,9 @@ private fun TabGroupListThumbnail(
         Box {
             ThumbnailsGridView(
                 thumbnails = thumbnails,
+                // The row thumbnails are much smaller than the grid ones; decode at half the
+                // card width instead of the grid default to avoid over-allocating bitmaps.
+                decodeSizePx = with(LocalDensity.current) { (THUMBNAIL_WIDTH.value / 2f).dp.roundToPx() },
                 modifier =
                     Modifier.clip(MaterialTheme.shapes.extraSmall)
                         .padding(tablistItemThumbnailBorder.width) // inset to prevent spillover

@@ -5,6 +5,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <queries>
-        <package android:name="org.mozilla.fenix" />
+        <!-- Must match TARGET_PACKAGE in benchmark/utils/Constants.kt (the app's benchmark
+             build-type applicationId: io.github.forkmaintainers + ".fenix"). Without this the
+             macrobenchmark cannot resolve the launch intent for the app under test. -->
+        <package android:name="io.github.forkmaintainers.fenix" />
     </queries>
 </manifest>
