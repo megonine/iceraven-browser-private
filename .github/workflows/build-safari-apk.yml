@@ -11,10 +11,6 @@ on:
       - iceraven
   workflow_dispatch:
 
-concurrency:
-  group: safari-player-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
