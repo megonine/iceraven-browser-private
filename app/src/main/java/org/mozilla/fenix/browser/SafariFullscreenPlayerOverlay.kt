@@ -105,7 +105,9 @@ import org.mozilla.fenix.safariplayer.SafariPlayerBridge
  * @param onTransformSettled Animates the engine view back to the provided resting scale.
  * @param onDismiss Called when a swipe down gesture should close fullscreen.
  * @param onClose Called when the close button is pressed.
- * @param onToggleOrientation Called when the rotate button is pressed.
+ * @param onToggleOrientation Called when the rotate button is pressed. Returns
+ *   true when the orientation lock was applied, false when the platform refused
+ *   it (a visible fallback message is shown in that case).
  */
 @Composable
 fun SafariFullscreenPlayerOverlay(
@@ -115,7 +117,7 @@ fun SafariFullscreenPlayerOverlay(
     onTransformSettled: (Float) -> Unit,
     onDismiss: () -> Unit,
     onClose: () -> Unit,
-    onToggleOrientation: () -> Unit,
+    onToggleOrientation: () -> Boolean,
 ) {
     val activeFlow = remember {
         SafariPlayerBridge.state.map { it.active }.distinctUntilChanged()
@@ -380,14 +382,20 @@ fun SafariFullscreenPlayerOverlay(
                     val configuration = LocalConfiguration.current
                     GlassIconButton(
                         onClick = {
-                            orientationFeedback =
+                            val targetLabel =
                                 if (configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-                                    "Portrait locked"
+                                    "Portrait"
                                 } else {
-                                    "Landscape locked"
+                                    "Landscape"
+                                }
+                            val locked = onToggleOrientation()
+                            orientationFeedback =
+                                if (locked) {
+                                    "$targetLabel locked"
+                                } else {
+                                    "Rotation lock unavailable"
                                 }
                             orientationFeedbackToken += 1
-                            onToggleOrientation()
                             controlsVisible = true
                         },
                         buttonDescription = "Lock screen orientation",

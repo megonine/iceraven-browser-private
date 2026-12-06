@@ -44,9 +44,13 @@ object SafariPlayerOrientationController {
      * sensor so the player no longer follows device rotation. Exceptions are
      * caught (e.g. activities that do not allow orientation changes) and the
      * lock is left disabled as a graceful fallback.
+     *
+     * @return true when the orientation lock was applied, false otherwise so
+     *   callers can surface a visible fallback message instead of failing
+     *   silently.
      */
-    fun toggle(activity: Activity?) {
-        val hostActivity = activity ?: return
+    fun toggle(activity: Activity?): Boolean {
+        val hostActivity = activity ?: return false
         val isLandscape =
             hostActivity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val target =
@@ -55,16 +59,18 @@ object SafariPlayerOrientationController {
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             }
-        try {
+        return try {
             if (previousOrientation == null) {
                 previousOrientation = hostActivity.requestedOrientation
             }
             hostActivity.requestedOrientation = target
             lockedOrientation = target
+            true
         } catch (throwable: Throwable) {
             logger.warn("Unable to lock the screen orientation", throwable)
             lockedOrientation = null
             previousOrientation = null
+            false
         }
     }
 
