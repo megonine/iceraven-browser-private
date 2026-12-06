@@ -167,8 +167,14 @@ object SafariPlayerBridge {
      * @param sessionId The browser session (tab) id, or null when no player is active.
      */
     fun setActiveSession(sessionId: String?) {
+        if (sessionId != activeSessionId) {
+            pendingCommands.clear()
+        }
         activeSessionId = sessionId
-        if (sessionId != null) {
+        // Only replay buffered state when the content script of that session
+        // still has a live port; otherwise a stale message could resurrect
+        // the overlay for a page that no longer plays a video.
+        if (sessionId != null && ports[sessionId] != null) {
             lastMessages[sessionId]?.let { message -> applyMessage(message) }
         }
     }
@@ -209,6 +215,7 @@ object SafariPlayerBridge {
         val current = ports[sessionId]
         if (current === port) {
             ports.remove(sessionId)
+            lastMessages.remove(sessionId)
             if (sessionId == activeSessionId) {
                 _state.value = SafariPlayerState()
                 pendingCommands.clear()
@@ -220,6 +227,7 @@ object SafariPlayerBridge {
     fun reset() {
         _state.value = SafariPlayerState()
         pendingCommands.clear()
+        lastMessages.clear()
     }
 
     /** Toggles between playing and pausing the fullscreen video. */

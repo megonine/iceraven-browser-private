@@ -63,6 +63,7 @@
     } catch (e) {
       const deadPort = port;
       port = null;
+      lastStateJson = null;
       try {
         deadPort.disconnect();
       } catch (err) {
@@ -82,10 +83,12 @@
     try {
       const newPort = api.runtime.connectNative(NATIVE_APP);
       port = newPort;
+      lastStateJson = null;
       newPort.onMessage.addListener(onNativeMessage);
       newPort.onDisconnect.addListener(() => {
         if (port === newPort) {
           port = null;
+          lastStateJson = null;
         }
       });
       return true;
