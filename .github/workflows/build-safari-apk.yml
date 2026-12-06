@@ -97,7 +97,7 @@ jobs:
           retention-days: 14
 
   build-benchmark:
-    name: Build benchmark APKs (baseline profile generation)
+    name: Generate baseline profile (Gradle Managed Device)
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -133,28 +133,39 @@ jobs:
         with:
           cache-read-only: false
 
-      - name: Build benchmark app + benchmark test APKs
+      - name: Enable KVM for the managed emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Generate baseline profile on managed device
         env:
           GRADLE_OPTS: -Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=4g -Xms1g -Xmx7g -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dev/stderr"
         run: |
-          /usr/bin/time -v ./gradlew :app:assembleBenchmark :benchmark:assembleBenchmark \
-            -PversionName=1.0.0 -PbenchmarkTest --build-cache --stacktrace --no-daemon
+          /usr/bin/time -v ./gradlew :benchmark:pixel6Api34BenchmarkAndroidTest \
+            -PversionName=1.0.0 \
+            -Pandroid.testInstrumentationRunnerArguments.class=org.mozilla.fenix.benchmark.baselineprofile.StartupOnlyBaselineProfileGenerator \
+            -Pandroid.testInstrumentationRunnerArguments.baselineProfileMaxIterations=3 \
+            -Pandroid.experimental.testOptions.managedDevices.emulator.gpu=swiftshader_indirect \
+            --build-cache --stacktrace --no-daemon
 
-      - name: List benchmark APK outputs
+      - name: List generated baseline profile files
         if: always()
         run: |
-          /usr/bin/find gradle/build -path '*outputs/apk*' -name '*.apk' -printf '%p %s bytes\n' || true
           df -h /
+          /usr/bin/find gradle/build -name '*baseline-prof*' 2>/dev/null | head -50 || true
+          /usr/bin/find gradle/build -type d -name '*additional_output*' 2>/dev/null | head -20 || true
 
-      - name: Upload benchmark APKs
+      - name: Upload generated baseline profile
         uses: actions/upload-artifact@v7
         with:
-          name: iceraven-safari-benchmark-apks
+          name: iceraven-safari-baseline-profile
           path: |
-            gradle/build/app/outputs/apk/benchmark/*.apk
-            gradle/build/benchmark/outputs/apk/benchmark/*.apk
+            gradle/build/**/*baseline-prof*.txt
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
 
   build-release:
     name: Build forkRelease performance APK
