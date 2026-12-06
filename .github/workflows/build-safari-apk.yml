@@ -140,7 +140,18 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
 
+      - name: Check for committed baseline profile
+        id: profile_check
+        run: |
+          if [ -f baselineProfiles/baseline-prof.txt ]; then
+            echo "A baseline profile is already committed; skipping emulator generation."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Generate baseline profile on managed device
+        if: steps.profile_check.outputs.skip != 'true'
         env:
           GRADLE_OPTS: -Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=4g -Xms1g -Xmx7g -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dev/stderr"
         run: |
@@ -217,7 +228,12 @@ jobs:
         env:
           GRADLE_OPTS: -Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=4g -Xms1g -Xmx7g -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dev/stderr"
         run: |
-          /usr/bin/time -v ./gradlew app:assembleForkRelease -PversionName=1.0.0 --build-cache --stacktrace --no-daemon
+          PROFILE_ARG=""
+          if [ -f baselineProfiles/baseline-prof.txt ]; then
+            PROFILE_ARG="-PbaselineProfilePath=$PWD/baselineProfiles"
+            echo "Using committed baseline profile: baselineProfiles/baseline-prof.txt"
+          fi
+          /usr/bin/time -v ./gradlew app:assembleForkRelease -PversionName=1.0.0 $PROFILE_ARG --build-cache --stacktrace --no-daemon
 
       - name: Sign and verify release APKs
         run: |
@@ -254,6 +270,14 @@ jobs:
               "$AAPT" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code)" || true
               if "$AAPT" dump badging "$apk" | grep -q "application-debuggable"; then
                 echo "WARNING: $apk is debuggable"
+              fi
+            fi
+            if [ -f baselineProfiles/baseline-prof.txt ]; then
+              if unzip -l "$apk" | grep -q "assets/dexopt/baseline.prof"; then
+                echo "OK: baseline profile packaged (assets/dexopt/baseline.prof)"
+              else
+                echo "ERROR: baseline profile was not packaged into $apk"
+                exit 1
               fi
             fi
             if ! unzip -l "$apk" | grep -q "assets/extensions/safari_player/safari_player_content.js"; then

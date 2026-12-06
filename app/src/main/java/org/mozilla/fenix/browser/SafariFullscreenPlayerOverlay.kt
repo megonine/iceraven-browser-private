@@ -85,7 +85,7 @@ import org.mozilla.fenix.safariplayer.SafariPlayerBridge
  * on top of the engine view and implements the AVPlayer style gesture system:
  *
  *  - Touch anywhere horizontal scrubbing with a large time preview pill.
- *  - Double tap on the left/right third of the screen to seek by 15 seconds.
+ *  - Double tap on the left/right third of the screen to seek by 10 seconds.
  *  - Pinch to zoom the engine view between fit (1.0f) and fill.
  *  - Swipe down to interactively shrink and dismiss the fullscreen player.
  *  - Rotate button locking the activity orientation to landscape/portrait.
@@ -423,10 +423,10 @@ fun SafariFullscreenPlayerOverlay(
                     onClick = { SafariPlayerBridge.seekBy(-SEEK_STEP_SECONDS) },
                     buttonSize = 58.dp,
                     backgroundColor = GlassBackground,
-                    buttonDescription = "Rewind 15 seconds",
+                    buttonDescription = "Rewind 10 seconds",
                 ) {
                     Text(
-                        text = "-15",
+                        text = "-${SEEK_STEP_SECONDS.toInt()}",
                         color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -437,10 +437,10 @@ fun SafariFullscreenPlayerOverlay(
                     onClick = { SafariPlayerBridge.seekBy(SEEK_STEP_SECONDS) },
                     buttonSize = 58.dp,
                     backgroundColor = GlassBackground,
-                    buttonDescription = "Fast forward 15 seconds",
+                    buttonDescription = "Fast forward 10 seconds",
                 ) {
                     Text(
-                        text = "+15",
+                        text = "+${SEEK_STEP_SECONDS.toInt()}",
                         color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -488,7 +488,7 @@ fun SafariFullscreenPlayerOverlay(
             ) {
                 GlassPill {
                     Text(
-                        text = if (feedbackDelta < 0) "-15s" else "+15s",
+                        text = "${if (feedbackDelta < 0) "-" else "+"}${SEEK_STEP_SECONDS.toInt()}s",
                         color = Color.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -986,7 +986,7 @@ private const val AUTO_HIDE_DELAY_MS = 3_500L
 private const val SEEK_FEEDBACK_DURATION_MS = 750L
 private const val ORIENTATION_FEEDBACK_DURATION_MS = 1_200L
 private const val SCRUB_COMMAND_INTERVAL_MS = 80L
-private const val SEEK_STEP_SECONDS = 15.0
+private const val SEEK_STEP_SECONDS = 10.0
 private const val DISMISS_THRESHOLD = 180f
 
 private const val MODE_NONE = 0

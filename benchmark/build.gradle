@@ -44,6 +44,23 @@ android {
     }
 }
 
+// Gradle 9 refuses to resolve the app's runtime classpath for managed-device tests when
+// both the standalone mozilla.telemetry:glean-native artifact and the copy bundled inside
+// geckoview-omni provide the same capability. The app build resolves this by excluding the
+// standalone module in components/browser/engine-gecko/build.gradle; the benchmark module's
+// benchmarkTestedApks configuration bypasses that, so pick the bundled geckoview provider here.
+configurations.configureEach {
+    resolutionStrategy.capabilitiesResolution.withCapability("org.mozilla.telemetry:glean-native") {
+        def candidate = candidates.find { candidate ->
+            candidate instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier &&
+                candidate.module == "glean-native"
+        }
+        if (candidate != null) {
+            select(candidate)
+        }
+    }
+}
+
 dependencies {
     implementation libs.androidx.benchmark.macro.junit4
     implementation libs.androidx.core
