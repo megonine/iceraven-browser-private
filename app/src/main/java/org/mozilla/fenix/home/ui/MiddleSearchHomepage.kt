@@ -67,7 +67,7 @@ internal fun MiddleSearchHomepage(
 ) {
     val scrollState = rememberScrollState()
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier =
                 Modifier.fillMaxSize()

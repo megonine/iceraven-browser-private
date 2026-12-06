@@ -137,16 +137,26 @@ internal class HomeToolbarComposable(
                     it.editState.queryWasPrefilled
                 }
                 .value
-        val currentQuery = toolbarStore.observeAsComposableState { it.editState.query.current }.value
-        return homepageToolbarColors(
-            isPrivateMode = browsingModeManager.mode.isPrivate,
-            shouldUseEdgeToEdgeColors =
-                if (settings.enableHomepageTrendingRecentSearch) {
-                    !isSearching
-                } else {
-                    !isSearching || (currentQuery.isEmpty() && !queryWasPrefilled)
-                },
-        )
+        // Only observe whether the query is empty instead of the whole query string:
+        // observing the string would rebuild the ColorScheme and recompose the whole
+        // toolbar subtree on every typed character.
+        val queryIsEmpty =
+            toolbarStore
+                .observeAsComposableState {
+                    it.editState.query.current.isEmpty()
+                }
+                .value
+        return remember(isSearching, queryWasPrefilled, queryIsEmpty) {
+            homepageToolbarColors(
+                isPrivateMode = browsingModeManager.mode.isPrivate,
+                shouldUseEdgeToEdgeColors =
+                    if (settings.enableHomepageTrendingRecentSearch) {
+                        !isSearching
+                    } else {
+                        !isSearching || (queryIsEmpty && !queryWasPrefilled)
+                    },
+            )
+        }
     }
 
     @Composable

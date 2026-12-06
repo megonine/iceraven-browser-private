@@ -25,6 +25,7 @@ import mozilla.components.compose.browser.toolbar.NavigationBar
 import mozilla.components.compose.browser.toolbar.store.BrowserToolbarStore
 import mozilla.components.compose.browser.toolbar.store.ToolbarGravity.Bottom
 import mozilla.components.compose.browser.toolbar.store.ToolbarGravity.Top
+import mozilla.components.lib.state.ext.observeAsComposableState
 import mozilla.components.support.utils.KeyboardState
 import mozilla.components.support.utils.keyboardAsState
 import org.mozilla.fenix.R
@@ -107,7 +108,10 @@ class BrowserNavigationBar(
 
     @Composable
     private fun DefaultNavigationBarContent() {
-        val uiState by toolbarStore.stateFlow.collectAsState()
+        // Observe just the navigation actions instead of the whole toolbar state so
+        // typing in the address bar or page-load progress does not recompose the bar.
+        val navigationActions by
+            toolbarStore.observeAsComposableState { it.displayState.navigationActions }
         val toolbarGravity =
             remember(settings) {
                 when (settings.shouldUseBottomToolbar) {
@@ -124,7 +128,7 @@ class BrowserNavigationBar(
                 false
             }
 
-        if (uiState.displayState.navigationActions.isNotEmpty()) {
+        if (navigationActions.isNotEmpty()) {
             AnimatedVisibility(
                 visible = !isKeyboardVisible,
                 enter =
@@ -140,7 +144,7 @@ class BrowserNavigationBar(
             ) {
                 FirefoxTheme {
                     NavigationBar(
-                        actions = uiState.displayState.navigationActions,
+                        actions = navigationActions,
                         toolbarGravity = toolbarGravity,
                         showDivider = toolbarGravity == Top && !hasBottomStrip,
                         onInteraction = { toolbarStore.dispatch(it) },

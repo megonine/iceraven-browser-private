@@ -72,7 +72,9 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withTimeoutOrNull
 import org.mozilla.fenix.safariplayer.SafariPlayerBridge
 
 /**
@@ -137,21 +139,21 @@ fun SafariFullscreenPlayerOverlay(
     // Auto hide the controls after a few seconds of uninterrupted playback.
     // The playback state is read from the flow directly (not from a snapshot
     // state in composition) so that playback updates do not recompose the
-    // overlay just to keep this timer up to date.
+    // overlay just to keep this timer up to date. No polling is involved.
     LaunchedEffect(controlsVisible, scrubbing, menuExpanded) {
         if (!controlsVisible || scrubbing || menuExpanded) {
             return@LaunchedEffect
         }
-        var elapsed = 0L
-        while (elapsed < AUTO_HIDE_DELAY_MS) {
-            delay(AUTO_HIDE_POLL_MS)
-            elapsed += AUTO_HIDE_POLL_MS
-            val state = SafariPlayerBridge.state.value
-            if (state.paused || !state.active) {
-                return@LaunchedEffect
-            }
+        if (SafariPlayerBridge.state.value.paused) {
+            return@LaunchedEffect
         }
-        controlsVisible = false
+        val interrupted =
+            withTimeoutOrNull(AUTO_HIDE_DELAY_MS) {
+                SafariPlayerBridge.state.first { state -> state.paused || !state.active }
+            } != null
+        if (!interrupted) {
+            controlsVisible = false
+        }
     }
 
     // Fade out the seek / orientation feedback pills.
@@ -672,7 +674,12 @@ private fun BoxScope.ScrubPreview(scrubTarget: State<Double?>) {
 /** Playback speed popup menu which only recomposes while it is open. */
 @Composable
 private fun BoxScope.PlaybackSpeedMenu(onRateSelected: (Float) -> Unit = {}) {
-    val state by SafariPlayerBridge.state.collectAsState()
+    val playbackRateFlow = remember {
+        SafariPlayerBridge.state.map { it.playbackRate }.distinctUntilChanged()
+    }
+    val playbackRate by playbackRateFlow.collectAsState(
+        initial = SafariPlayerBridge.state.value.playbackRate,
+    )
     Column(
         modifier =
             Modifier
@@ -684,7 +691,7 @@ private fun BoxScope.PlaybackSpeedMenu(onRateSelected: (Float) -> Unit = {}) {
                 .padding(vertical = 6.dp),
     ) {
         PLAYBACK_RATES.forEach { rate ->
-            val selected = abs(state.playbackRate - rate) < 0.01f
+            val selected = abs(playbackRate - rate) < 0.01f
             Text(
                 text = formatRate(rate),
                 color = if (selected) AccentColor else Color.White,
@@ -967,7 +974,6 @@ private val AccentColor = Color(0xFFFF9F0A)
 private val PLAYBACK_RATES = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)
 
 private const val AUTO_HIDE_DELAY_MS = 3_500L
-private const val AUTO_HIDE_POLL_MS = 250L
 private const val SEEK_FEEDBACK_DURATION_MS = 750L
 private const val ORIENTATION_FEEDBACK_DURATION_MS = 1_200L
 private const val SCRUB_COMMAND_INTERVAL_MS = 80L

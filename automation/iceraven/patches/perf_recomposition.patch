@@ -1,0 +1,50 @@
+diff --git a/components/compose/base/src/main/java/mozilla/components/compose/base/modifier/Modifier.kt b/components/compose/base/src/main/java/mozilla/components/compose/base/modifier/Modifier.kt
+index 8b6ca3e2..4fcb1a30 100644
+--- a/components/compose/base/src/main/java/mozilla/components/compose/base/modifier/Modifier.kt
++++ b/components/compose/base/src/main/java/mozilla/components/compose/base/modifier/Modifier.kt
+@@ -323,7 +323,10 @@ fun Modifier.skeletonLoader(
+ ): Modifier {
+     val transition = rememberInfiniteTransition(label = "infinite")
+ 
+-    val color by
++    // Keep the animated color as a State and read it only in the draw phase:
++    // reading it during composition would recompose every placeholder scope on
++    // every animation frame (N visible skeleton cards would recompose at frame rate).
++    val colorState =
+         transition.animateColor(
+             initialValue = initialColor,
+             targetValue = targetColor,
+@@ -336,7 +339,7 @@ fun Modifier.skeletonLoader(
+         )
+ 
+     return drawBehind {
+-        drawRect(color = color)
++        drawRect(color = colorState.value)
+     }
+ }
+ 
+diff --git a/components/compose/browser-toolbar/src/main/java/mozilla/components/compose/browser/toolbar/ui/InlineAutocompleteTextField.kt b/components/compose/browser-toolbar/src/main/java/mozilla/components/compose/browser/toolbar/ui/InlineAutocompleteTextField.kt
+index efad8737..188784f1 100644
+--- a/components/compose/browser-toolbar/src/main/java/mozilla/components/compose/browser/toolbar/ui/InlineAutocompleteTextField.kt
++++ b/components/compose/browser-toolbar/src/main/java/mozilla/components/compose/browser/toolbar/ui/InlineAutocompleteTextField.kt
+@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.CompositionLocalProvider
+ import androidx.compose.runtime.DisposableEffect
++import androidx.compose.runtime.derivedStateOf
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+@@ -606,7 +607,11 @@ private fun AutocompleteDecorator(
+                 LayoutDirection.Rtl -> Alignment.CenterEnd
+             },
+     ) {
+-        if (textFieldState.text.isEmpty()) {
++        // Only observe whether the field is empty instead of the whole text:
++        // reading the CharSequence here would recompose this decorator (and the
++        // suggestion overlay) for every typed character.
++        val isTextEmpty by remember { derivedStateOf { textFieldState.text.isEmpty() } }
++        if (isTextEmpty) {
+             Text(
+                 text = hint,
+                 style =

@@ -24,6 +24,10 @@ sed -i 's#mobile/android/##g' android-components/components/lib/crash/build.grad
 git -C android-components apply < automation/iceraven/patches/top_sites_no_most_visted_sites.patch
 git -C android-components apply < automation/iceraven/patches/toolbar.patch
 
+# Performance: avoid per-keystroke recomposition in the address bar decoration and
+# per-frame recomposition of skeleton loading placeholders.
+git -C android-components apply < automation/iceraven/patches/perf_recomposition.patch
+
 python automation/iceraven/toolkit/crashreporter/generate_crash_reporter_sources.py
 
 mkdir -p netwerk/dns

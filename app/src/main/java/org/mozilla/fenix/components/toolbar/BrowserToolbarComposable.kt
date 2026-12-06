@@ -116,8 +116,11 @@ class BrowserToolbarComposable(
                 val customColors = browserScreenStore.observeAsComposableState { it.customTabColors }
                 val shouldUseBottomToolbar = remember { settings.shouldUseBottomToolbar }
 
-                val toolbarState by toolbarStore.stateFlow.collectAsState()
-                val toolbarCFR = toolbarState.displayState.cfr
+                // Only observe the CFR flag instead of collecting the whole toolbar
+                // state: a whole-state collection would recompose this wrapper (and
+                // every content lambda it hosts) for each keystroke and page-load
+                // progress tick.
+                val toolbarCFR by toolbarStore.observeAsComposableState { it.displayState.cfr }
 
                 DisposableEffect(activity) {
                     val toolbarController =
