@@ -8,7 +8,6 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -126,7 +125,6 @@ import mozilla.components.feature.pwa.feature.WebAppHideToolbarFeature
 import mozilla.components.feature.readerview.ReaderViewFeature
 import mozilla.components.feature.search.SearchFeature
 import mozilla.components.feature.session.FullScreenFeature
-import mozilla.components.feature.session.PictureInPictureFeature
 import mozilla.components.feature.session.ScreenOrientationFeature
 import mozilla.components.feature.session.SessionFeature
 import mozilla.components.feature.session.SwipeRefreshFeature
@@ -256,6 +254,7 @@ import org.mozilla.fenix.tabgroups.strip.redux.TabGroupsStripStore
 import org.mozilla.fenix.tabstray.ext.toDisplayTitle
 import org.mozilla.fenix.tabstray.redux.state.Page
 import org.mozilla.fenix.safariplayer.SafariPlayerBridge
+import org.mozilla.fenix.safariplayer.SafariPlayerOrientationController
 import org.mozilla.fenix.theme.FirefoxTheme
 import org.mozilla.fenix.theme.ThemeManager
 import org.mozilla.fenix.utils.allowUndo
@@ -358,8 +357,6 @@ abstract class BaseBrowserFragment :
     private val sitePermissionsLearnMoreUrlProvider: SitePermissionsLearnMoreUrlProvider by lazy {
         FenixSitePermissionLearnMoreUrlProvider()
     }
-
-    private var pipFeature: PictureInPictureFeature? = null
 
     private var safariPlayerOverlayView: ComposeView? = null
     private var safariPlayerSessionId: String? = null
@@ -976,14 +973,6 @@ abstract class BaseBrowserFragment :
             view = view,
         )
 
-        pipFeature =
-            PictureInPictureFeature(
-                store = store,
-                activity = requireActivity(),
-                crashReporting = context.components.analytics.crashReporter,
-                tabId = customTabSessionId,
-            )
-
         biometricPromptFeature.set(
             feature =
                 BiometricPromptFeature(
@@ -1480,13 +1469,6 @@ abstract class BaseBrowserFragment :
         )
 
         closeFindInPageBarOnNavigation(store)
-
-        store.flowScoped(viewLifecycleOwner, Dispatchers.Main) { flow ->
-            flow
-                .mapNotNull { state -> state.findTabOrCustomTabOrSelectedTab(customTabSessionId) }
-                .distinctUntilChangedBy { tab -> tab.content.pictureInPictureEnabled }
-                .collect { tab -> pipModeChanged(tab) }
-        }
 
         binding.swipeRefresh.isEnabled = shouldPullToRefreshBeEnabled()
 
@@ -2201,11 +2183,9 @@ abstract class BaseBrowserFragment :
         super.onStop()
         dismissDownloadDialogs()
 
-        requireComponents.core.store.state.findTabOrCustomTabOrSelectedTab(customTabSessionId)?.let { session ->
-            // If we didn't enter PiP, exit full screen on stop
-            if (!session.content.pictureInPictureEnabled && fullScreenFeature.onBackPressed()) {
-                fullScreenChanged(false)
-            }
+        // Exit full screen when the app goes to the background.
+        if (fullScreenFeature.onBackPressed()) {
+            fullScreenChanged(false)
         }
     }
 
@@ -2364,22 +2344,6 @@ abstract class BaseBrowserFragment :
         return requireComponents.core.store.state.findCustomTabOrSelectedTab(customTabSessionId)
     }
 
-    override fun onHomePressed() = pipFeature?.onHomePressed() ?: false
-
-    /** Exit fullscreen mode when exiting PIP mode */
-    private fun pipModeChanged(session: SessionState) {
-        if (!session.content.pictureInPictureEnabled && session.content.fullScreen && isAdded) {
-            onBackPressed()
-            fullScreenChanged(false)
-        }
-    }
-
-    final override fun onPictureInPictureModeChanged(isInPipMode: Boolean) {
-        if (isInPipMode) MediaState.pictureInPicture.record(NoExtras())
-        safariPlayerOverlayView?.visibility = if (isInPipMode) View.GONE else View.VISIBLE
-        pipFeature?.onPictureInPictureModeChanged(isInPipMode)
-    }
-
     @VisibleForTesting
     internal fun viewportFitChange(layoutInDisplayCutoutMode: Int) {
         val activity = activity ?: return
@@ -2440,7 +2404,6 @@ abstract class BaseBrowserFragment :
             return
         }
         val tab = getCurrentTab() ?: return
-        val hostActivity = activity ?: return
 
         SafariPlayerBridge.setActiveSession(tab.id)
         safariPlayerSessionId = tab.id
@@ -2451,8 +2414,6 @@ abstract class BaseBrowserFragment :
         val engineView = binding.engineView.asView()
         val viewportWidth = engineView.width.takeIf { it > 0 } ?: binding.browserWindow.width
         val viewportHeight = engineView.height.takeIf { it > 0 } ?: binding.browserWindow.height
-        val pipAvailable =
-            hostActivity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
         val overlay =
             ComposeView(requireContext()).apply {
@@ -2464,12 +2425,13 @@ abstract class BaseBrowserFragment :
                         SafariFullscreenPlayerOverlay(
                             viewportWidth = viewportWidth,
                             viewportHeight = viewportHeight,
-                            pipAvailable = pipAvailable,
                             onTransform = ::applySafariPlayerTransform,
                             onTransformSettled = ::settleSafariPlayerTransform,
                             onDismiss = ::exitSafariPlayerFullscreen,
                             onClose = ::exitSafariPlayerFullscreen,
-                            onPictureInPicture = { pipFeature?.enterPipModeCompat() },
+                            onToggleOrientation = {
+                                SafariPlayerOrientationController.toggle(activity)
+                            },
                         )
                     }
                 }
@@ -2487,7 +2449,7 @@ abstract class BaseBrowserFragment :
 
     /** Removes the Safari style fullscreen video player overlay and resets all transforms. */
     @VisibleForTesting
-    internal fun hideSafariPlayerOverlay() {
+    internal fun hideSafariPlayerOverlay(restoreOrientation: Boolean = true) {
         safariPlayerOverlayView?.let { overlay ->
             (overlay.parent as? ViewGroup)?.removeView(overlay)
         }
@@ -2495,6 +2457,9 @@ abstract class BaseBrowserFragment :
         safariPlayerSessionId = null
         SafariPlayerBridge.setActiveSession(null)
         SafariPlayerBridge.reset()
+        if (restoreOrientation) {
+            SafariPlayerOrientationController.restore(activity)
+        }
 
         _binding?.engineView?.asView()?.let { engineView ->
             engineView.animate().cancel()
@@ -2637,7 +2602,7 @@ abstract class BaseBrowserFragment :
         awesomeBarComposable = null
         browserNavigationBar = null
         browserTabStrip = null
-        hideSafariPlayerOverlay()
+        hideSafariPlayerOverlay(restoreOrientation = false)
         blackScreenOverlay = null
         _binding = null
     }

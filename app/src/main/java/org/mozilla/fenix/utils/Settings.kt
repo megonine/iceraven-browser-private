@@ -1669,7 +1669,7 @@ class Settings(
 
     var shouldRelinquishMemoryUnderPressure by booleanPreference(
         appContext.getPreferenceKey(R.string.pref_key_relinquish_memory_under_pressure),
-        default = true,
+        default = false,
     )
 
     var shouldShowFullScreenToast by booleanPreference(

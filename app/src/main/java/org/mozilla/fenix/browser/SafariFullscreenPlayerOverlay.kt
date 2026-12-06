@@ -6,6 +6,7 @@
 
 package org.mozilla.fenix.browser
 
+import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,6 +19,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -38,7 +40,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +58,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -62,6 +71,8 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.mozilla.fenix.safariplayer.SafariPlayerBridge
 
 /**
@@ -75,68 +86,88 @@ import org.mozilla.fenix.safariplayer.SafariPlayerBridge
  *  - Double tap on the left/right third of the screen to seek by 15 seconds.
  *  - Pinch to zoom the engine view between fit (1.0f) and fill.
  *  - Swipe down to interactively shrink and dismiss the fullscreen player.
+ *  - Rotate button locking the activity orientation to landscape/portrait.
+ *
+ * Picture-in-Picture is intentionally not available: the player owns the
+ * fullscreen experience until the user closes it or swipes down.
+ *
+ * Performance: the top level only observes [SafariPlayerBridge.state]'s
+ * `active` flag. Frequently updating values (playback time, paused state,
+ * volume, rate) are read by small leaf composables or during the draw phase so
+ * the relatively expensive control layer is not recomposed for every state
+ * message from the content script.
  *
  * @param viewportWidth Width of the underlying engine view in pixels.
  * @param viewportHeight Height of the underlying engine view in pixels.
- * @param pipAvailable Whether the host activity supports Picture-in-Picture.
  * @param onTransform Applies a scale/translation transform to the engine view.
  * @param onTransformSettled Animates the engine view back to the provided resting scale.
  * @param onDismiss Called when a swipe down gesture should close fullscreen.
  * @param onClose Called when the close button is pressed.
- * @param onPictureInPicture Called when the Picture-in-Picture button is pressed.
+ * @param onToggleOrientation Called when the rotate button is pressed.
  */
 @Composable
 fun SafariFullscreenPlayerOverlay(
     viewportWidth: Int,
     viewportHeight: Int,
-    pipAvailable: Boolean,
     onTransform: (Float, Float) -> Unit,
     onTransformSettled: (Float) -> Unit,
     onDismiss: () -> Unit,
     onClose: () -> Unit,
-    onPictureInPicture: () -> Unit,
+    onToggleOrientation: () -> Unit,
 ) {
-    val state by SafariPlayerBridge.state.collectAsState()
-    if (!state.active) {
+    val activeFlow = remember {
+        SafariPlayerBridge.state.map { it.active }.distinctUntilChanged()
+    }
+    val active by activeFlow.collectAsState(initial = SafariPlayerBridge.state.value.active)
+    if (!active) {
         return
     }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var scrubbing by remember { mutableStateOf(false) }
-    var scrubTarget by remember { mutableStateOf<Double?>(null) }
+    val scrubTarget = remember { mutableStateOf<Double?>(null) }
     var zoom by remember { mutableStateOf(1f) }
     var dismissOffset by remember { mutableStateOf(0f) }
     var feedbackToken by remember { mutableStateOf(0) }
     var feedbackDelta by remember { mutableStateOf(0.0) }
+    var orientationFeedback by remember { mutableStateOf<String?>(null) }
+    var orientationFeedbackToken by remember { mutableStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val maxZoom = remember(state.videoWidth, state.videoHeight, viewportWidth, viewportHeight) {
-        fillScale(state.videoWidth, state.videoHeight, viewportWidth, viewportHeight)
-    }
-
     // Auto hide the controls after a few seconds of uninterrupted playback.
-    LaunchedEffect(state.paused, controlsVisible, scrubbing, menuExpanded) {
-        if (!state.paused && controlsVisible && !scrubbing && !menuExpanded) {
-            delay(AUTO_HIDE_DELAY_MS)
-            controlsVisible = false
+    // The playback state is read from the flow directly (not from a snapshot
+    // state in composition) so that playback updates do not recompose the
+    // overlay just to keep this timer up to date.
+    LaunchedEffect(controlsVisible, scrubbing, menuExpanded) {
+        if (!controlsVisible || scrubbing || menuExpanded) {
+            return@LaunchedEffect
         }
+        var elapsed = 0L
+        while (elapsed < AUTO_HIDE_DELAY_MS) {
+            delay(AUTO_HIDE_POLL_MS)
+            elapsed += AUTO_HIDE_POLL_MS
+            val state = SafariPlayerBridge.state.value
+            if (state.paused || !state.active) {
+                return@LaunchedEffect
+            }
+        }
+        controlsVisible = false
     }
 
-    // Fade out the seek feedback pill.
+    // Fade out the seek / orientation feedback pills.
     LaunchedEffect(feedbackToken) {
         if (feedbackToken > 0) {
             delay(SEEK_FEEDBACK_DURATION_MS)
             feedbackToken = 0
         }
     }
-
-    val effectiveTime = scrubTarget ?: state.currentTime
-    val playedFraction =
-        if (state.duration > 0.0) {
-            (effectiveTime / state.duration).toFloat().coerceIn(0f, 1f)
-        } else {
-            0f
+    LaunchedEffect(orientationFeedbackToken) {
+        if (orientationFeedbackToken > 0) {
+            delay(ORIENTATION_FEEDBACK_DURATION_MS)
+            orientationFeedback = null
         }
+    }
+
     val dismissProgress = (dismissOffset / DISMISS_THRESHOLD).coerceIn(0f, 1f)
     val scrimAlpha =
         when {
@@ -150,7 +181,7 @@ fun SafariFullscreenPlayerOverlay(
             Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = scrimAlpha))
-                .pointerInput(maxZoom) {
+                .pointerInput(Unit) {
                     val containerWidth = size.width.toFloat().coerceAtLeast(1f)
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
@@ -170,6 +201,16 @@ fun SafariFullscreenPlayerOverlay(
                                 cancelled = true
                                 break
                             }
+                            // Read the current playback state without subscribing
+                            // the composition to it.
+                            val currentState = SafariPlayerBridge.state.value
+                            val maxZoom =
+                                fillScale(
+                                    currentState.videoWidth,
+                                    currentState.videoHeight,
+                                    viewportWidth,
+                                    viewportHeight,
+                                )
                             if (pressed.size >= 2) {
                                 if (mode != MODE_PINCH) {
                                     mode = MODE_PINCH
@@ -208,12 +249,12 @@ fun SafariFullscreenPlayerOverlay(
                             }
                             when (mode) {
                                 MODE_SCRUB -> {
-                                    val duration = state.duration.coerceAtLeast(0.0)
-                                    val base = scrubTarget ?: state.currentTime
+                                    val duration = currentState.duration.coerceAtLeast(0.0)
+                                    val base = scrubTarget.value ?: currentState.currentTime
                                     val target =
                                         (base + (delta.x / containerWidth) * duration)
                                             .coerceIn(0.0, duration)
-                                    scrubTarget = target
+                                    scrubTarget.value = target
                                     scrubbing = true
                                     val now = System.currentTimeMillis()
                                     if (now - lastScrubSend >= SCRUB_COMMAND_INTERVAL_MS) {
@@ -236,7 +277,7 @@ fun SafariFullscreenPlayerOverlay(
                         if (cancelled) {
                             when (mode) {
                                 MODE_SCRUB -> {
-                                    scrubTarget = null
+                                    scrubTarget.value = null
                                     scrubbing = false
                                 }
                                 MODE_DISMISS -> {
@@ -253,8 +294,10 @@ fun SafariFullscreenPlayerOverlay(
                         } else {
                             when (mode) {
                                 MODE_SCRUB -> {
-                                    scrubTarget?.let { target -> SafariPlayerBridge.seekTo(target) }
-                                    scrubTarget = null
+                                    scrubTarget.value?.let { target ->
+                                        SafariPlayerBridge.seekTo(target)
+                                    }
+                                    scrubTarget.value = null
                                     scrubbing = false
                                 }
                                 MODE_DISMISS -> {
@@ -305,7 +348,7 @@ fun SafariFullscreenPlayerOverlay(
                 },
     ) {
         AnimatedVisibility(
-            visible = controlsVisible && scrubTarget == null,
+            visible = controlsVisible && !scrubbing,
             modifier = Modifier.align(Alignment.TopCenter),
             enter = fadeIn(),
             exit = fadeOut(),
@@ -319,36 +362,44 @@ fun SafariFullscreenPlayerOverlay(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 GlassPill {
-                    GlassIconButton(onClick = onClose) {
+                    GlassIconButton(
+                        onClick = onClose,
+                        buttonDescription = "Exit fullscreen",
+                    ) {
                         Icon(
                             imageVector = Icons.Filled.Close,
-                            contentDescription = "Exit fullscreen",
+                            contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(20.dp),
                         )
                     }
-                    if (pipAvailable) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        GlassIconButton(onClick = onPictureInPicture) {
-                            Text(
-                                text = "PiP",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
                 }
                 GlassPill {
-                    GlassIconButton(onClick = { SafariPlayerBridge.toggleMute() }) {
-                        SpeakerIcon(muted = state.muted)
+                    val configuration = LocalConfiguration.current
+                    GlassIconButton(
+                        onClick = {
+                            orientationFeedback =
+                                if (configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                                    "Portrait locked"
+                                } else {
+                                    "Landscape locked"
+                                }
+                            orientationFeedbackToken += 1
+                            onToggleOrientation()
+                            controlsVisible = true
+                        },
+                        buttonDescription = "Lock screen orientation",
+                    ) {
+                        RotateIcon()
                     }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    MuteButton()
                 }
             }
         }
 
         AnimatedVisibility(
-            visible = controlsVisible && scrubTarget == null,
+            visible = controlsVisible && !scrubbing,
             modifier = Modifier.align(Alignment.Center),
             enter = fadeIn(),
             exit = fadeOut(),
@@ -361,6 +412,7 @@ fun SafariFullscreenPlayerOverlay(
                     onClick = { SafariPlayerBridge.seekBy(-SEEK_STEP_SECONDS) },
                     buttonSize = 58.dp,
                     backgroundColor = GlassBackground,
+                    buttonDescription = "Rewind 15 seconds",
                 ) {
                     Text(
                         text = "-15",
@@ -369,26 +421,12 @@ fun SafariFullscreenPlayerOverlay(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                GlassIconButton(
-                    onClick = { SafariPlayerBridge.togglePlay() },
-                    buttonSize = 72.dp,
-                    backgroundColor = GlassBackground,
-                ) {
-                    if (state.paused) {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(38.dp),
-                        )
-                    } else {
-                        PauseIcon()
-                    }
-                }
+                PlayPauseButton()
                 GlassIconButton(
                     onClick = { SafariPlayerBridge.seekBy(SEEK_STEP_SECONDS) },
                     buttonSize = 58.dp,
                     backgroundColor = GlassBackground,
+                    buttonDescription = "Fast forward 15 seconds",
                 ) {
                     Text(
                         text = "+15",
@@ -401,85 +439,32 @@ fun SafariFullscreenPlayerOverlay(
         }
 
         AnimatedVisibility(
-            visible = controlsVisible && (scrubTarget == null || scrubbing),
+            visible = controlsVisible,
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
-            GlassPill(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 20.dp),
-            ) {
-                Text(
-                    text = formatClock(effectiveTime),
-                    color = Color.White,
-                    fontSize = 13.sp,
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                GlassScrubber(
-                    progress = playedFraction,
-                    onScrubStart = {
-                        scrubbing = true
-                        scrubTarget = state.currentTime
-                    },
-                    onScrub = { fraction ->
-                        val duration = state.duration.coerceAtLeast(0.0)
-                        scrubTarget = fraction.toDouble() * duration
-                    },
-                    onScrubEnd = {
-                        scrubTarget?.let { target -> SafariPlayerBridge.seekTo(target) }
-                        scrubTarget = null
-                        scrubbing = false
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "-" + formatClock(state.duration - effectiveTime),
-                    color = Color.White.copy(alpha = 0.8f),
-                    fontSize = 13.sp,
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                GlassIconButton(
-                    onClick = { menuExpanded = true },
-                    buttonSize = 34.dp,
-                    backgroundColor = Color.White.copy(alpha = 0.10f),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.MoreVert,
-                        contentDescription = "Playback settings",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
+            BottomControls(
+                scrubTarget = scrubTarget,
+                scrubbing = scrubbing,
+                onScrubStart = {
+                    scrubbing = true
+                    scrubTarget.value = SafariPlayerBridge.state.value.currentTime
+                },
+                onScrub = { fraction ->
+                    val duration = SafariPlayerBridge.state.value.duration.coerceAtLeast(0.0)
+                    scrubTarget.value = fraction.toDouble() * duration
+                },
+                onScrubEnd = {
+                    scrubTarget.value?.let { target -> SafariPlayerBridge.seekTo(target) }
+                    scrubTarget.value = null
+                    scrubbing = false
+                },
+                onOpenMenu = { menuExpanded = true },
+            )
         }
 
-        val previewTarget = scrubTarget
-        if (previewTarget != null) {
-            Box(modifier = Modifier.align(Alignment.Center)) {
-                GlassPill {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            text = formatClock(previewTarget),
-                            color = Color.White,
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "of " + formatClock(state.duration),
-                            color = Color.White.copy(alpha = 0.7f),
-                            fontSize = 12.sp,
-                        )
-                    }
-                }
-            }
-        }
+        ScrubPreview(scrubTarget = scrubTarget)
 
         if (feedbackToken > 0) {
             Box(
@@ -502,6 +487,20 @@ fun SafariFullscreenPlayerOverlay(
             }
         }
 
+        orientationFeedback?.let { feedback ->
+            Box(modifier = Modifier.align(Alignment.Center)) {
+                GlassPill {
+                    Text(
+                        text = feedback,
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        }
+
         if (menuExpanded) {
             Box(
                 modifier =
@@ -511,34 +510,195 @@ fun SafariFullscreenPlayerOverlay(
                             detectTapGestures(onTap = { menuExpanded = false })
                         },
             )
+            PlaybackSpeedMenu(
+                onRateSelected = { menuExpanded = false },
+            )
+        }
+    }
+}
+
+/** Play/pause button which only recomposes when the paused state changes. */
+@Composable
+private fun PlayPauseButton() {
+    val pausedFlow = remember {
+        SafariPlayerBridge.state.map { it.paused }.distinctUntilChanged()
+    }
+    val paused by pausedFlow.collectAsState(initial = SafariPlayerBridge.state.value.paused)
+    GlassIconButton(
+        onClick = { SafariPlayerBridge.togglePlay() },
+        buttonSize = 72.dp,
+        backgroundColor = GlassBackground,
+        buttonDescription = if (paused) "Play" else "Pause",
+    ) {
+        if (paused) {
+            Icon(
+                imageVector = Icons.Filled.PlayArrow,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(38.dp),
+            )
+        } else {
+            PauseIcon()
+        }
+    }
+}
+
+/** Mute toggle which only recomposes when the muted state changes. */
+@Composable
+private fun MuteButton() {
+    val mutedFlow = remember {
+        SafariPlayerBridge.state.map { it.muted }.distinctUntilChanged()
+    }
+    val muted by mutedFlow.collectAsState(initial = SafariPlayerBridge.state.value.muted)
+    GlassIconButton(
+        onClick = { SafariPlayerBridge.toggleMute() },
+        buttonDescription = if (muted) "Unmute" else "Mute",
+    ) {
+        SpeakerIcon(muted = muted)
+    }
+}
+
+/**
+ * Bottom glass bar with elapsed time, scrubber, remaining time and the
+ * playback speed menu button.
+ *
+ * Playback time is only read inside [derivedStateOf] calculations (text) or
+ * during the draw phase (scrubber), so state updates do not recompose the whole
+ * overlay at the content script update rate.
+ */
+@Composable
+private fun BottomControls(
+    scrubTarget: State<Double?>,
+    scrubbing: Boolean,
+    onScrubStart: () -> Unit,
+    onScrub: (Float) -> Unit,
+    onScrubEnd: () -> Unit,
+    onOpenMenu: () -> Unit,
+) {
+    val state by SafariPlayerBridge.state.collectAsState()
+    val elapsed by remember {
+        derivedStateOf { formatClock(scrubTarget.value ?: state.currentTime) }
+    }
+    val remaining by remember {
+        derivedStateOf {
+            val effective = scrubTarget.value ?: state.currentTime
+            "-" + formatClock(state.duration - effective)
+        }
+    }
+    GlassPill(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 20.dp),
+    ) {
+        Text(
+            text = elapsed,
+            color = Color.White,
+            fontSize = 13.sp,
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        GlassScrubber(
+            progressProvider = {
+                val effective = scrubTarget.value ?: state.currentTime
+                val duration = state.duration
+                if (duration > 0.0) {
+                    (effective / duration).toFloat().coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+            },
+            onScrubStart = onScrubStart,
+            onScrub = onScrub,
+            onScrubEnd = onScrubEnd,
+            isScrubbing = scrubbing,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(
+            text = remaining,
+            color = Color.White.copy(alpha = 0.8f),
+            fontSize = 13.sp,
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        GlassIconButton(
+            onClick = onOpenMenu,
+            buttonSize = 44.dp,
+            backgroundColor = Color.White.copy(alpha = 0.10f),
+            buttonDescription = "Playback settings",
+        ) {
+            Icon(
+                imageVector = Icons.Filled.MoreVert,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+/** Large centred time preview shown while scrubbing. */
+@Composable
+private fun BoxScope.ScrubPreview(scrubTarget: State<Double?>) {
+    val state by SafariPlayerBridge.state.collectAsState()
+    val previewText by remember {
+        derivedStateOf { scrubTarget.value?.let { target -> formatClock(target) } }
+    }
+    val durationText by remember {
+        derivedStateOf { "of " + formatClock(state.duration) }
+    }
+    val previewTextValue = previewText ?: return
+    Box(modifier = Modifier.align(Alignment.Center)) {
+        GlassPill {
             Column(
+                modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = previewTextValue,
+                    color = Color.White,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = durationText,
+                    color = Color.White.copy(alpha = 0.7f),
+                    fontSize = 12.sp,
+                )
+            }
+        }
+    }
+}
+
+/** Playback speed popup menu which only recomposes while it is open. */
+@Composable
+private fun BoxScope.PlaybackSpeedMenu(onRateSelected: (Float) -> Unit = {}) {
+    val state by SafariPlayerBridge.state.collectAsState()
+    Column(
+        modifier =
+            Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 22.dp, bottom = 92.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(GlassBackground)
+                .border(1.dp, GlassBorder, RoundedCornerShape(18.dp))
+                .padding(vertical = 6.dp),
+    ) {
+        PLAYBACK_RATES.forEach { rate ->
+            val selected = abs(state.playbackRate - rate) < 0.01f
+            Text(
+                text = formatRate(rate),
+                color = if (selected) AccentColor else Color.White,
+                fontSize = 15.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 modifier =
                     Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 22.dp, bottom = 92.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(GlassBackground)
-                        .border(1.dp, GlassBorder, RoundedCornerShape(18.dp))
-                        .padding(vertical = 6.dp),
-            ) {
-                PLAYBACK_RATES.forEach { rate ->
-                    val selected = abs(state.playbackRate - rate) < 0.01f
-                    Text(
-                        text = formatRate(rate),
-                        color = if (selected) AccentColor else Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    SafariPlayerBridge.setRate(rate)
-                                    menuExpanded = false
-                                }
-                                .padding(horizontal = 24.dp, vertical = 10.dp),
-                    )
-                }
-            }
+                        .fillMaxWidth()
+                        .clickable {
+                            SafariPlayerBridge.setRate(rate)
+                            onRateSelected(rate)
+                        }
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+            )
         }
     }
 }
@@ -566,6 +726,7 @@ private fun GlassIconButton(
     modifier: Modifier = Modifier,
     buttonSize: Dp = 44.dp,
     backgroundColor: Color = Color.White.copy(alpha = 0.14f),
+    buttonDescription: String? = null,
     content: @Composable () -> Unit,
 ) {
     Box(
@@ -575,19 +736,31 @@ private fun GlassIconButton(
                 .clip(CircleShape)
                 .background(backgroundColor)
                 .border(1.dp, GlassBorder, CircleShape)
-                .clickable(onClick = onClick),
+                .clickable(onClick = onClick)
+                .semantics {
+                    role = Role.Button
+                    if (buttonDescription != null) {
+                        this.contentDescription = buttonDescription
+                    }
+                },
         contentAlignment = Alignment.Center,
     ) {
         content()
     }
 }
 
+/**
+ * Glass scrubber. The progress is provided as a lambda and evaluated during
+ * the draw phase, so content script playback updates trigger a redraw but not
+ * a recomposition of this composable.
+ */
 @Composable
 private fun GlassScrubber(
-    progress: Float,
+    progressProvider: () -> Float,
     onScrubStart: () -> Unit,
     onScrub: (Float) -> Unit,
     onScrubEnd: () -> Unit,
+    isScrubbing: Boolean,
     modifier: Modifier = Modifier,
 ) {
     var trackWidth by remember { mutableStateOf(1) }
@@ -595,7 +768,7 @@ private fun GlassScrubber(
         modifier =
             modifier
                 .fillMaxWidth()
-                .height(32.dp)
+                .height(44.dp)
                 .onSizeChanged { trackWidth = it.width.coerceAtLeast(1) }
                 .pointerInput(Unit) {
                     awaitEachGesture {
@@ -628,13 +801,14 @@ private fun GlassScrubber(
             val trackHeight = 5.dp.toPx()
             val centerY = size.height / 2f
             val radius = trackHeight / 2f
+            val progress = progressProvider().coerceIn(0f, 1f)
             drawRoundRect(
                 color = Color.White.copy(alpha = 0.24f),
                 topLeft = Offset(0f, centerY - radius),
                 size = Size(size.width, trackHeight),
                 cornerRadius = CornerRadius(radius),
             )
-            val filled = size.width * progress.coerceIn(0f, 1f)
+            val filled = size.width * progress
             drawRoundRect(
                 color = Color.White,
                 topLeft = Offset(0f, centerY - radius),
@@ -643,7 +817,7 @@ private fun GlassScrubber(
             )
             drawCircle(
                 color = Color.White,
-                radius = 7.dp.toPx(),
+                radius = if (isScrubbing) 9.dp.toPx() else 7.dp.toPx(),
                 center = Offset(filled, centerY),
             )
         }
@@ -669,6 +843,39 @@ private fun PauseIcon() {
             size = Size(barWidth, barHeight),
             cornerRadius = radius,
         )
+    }
+}
+
+@Composable
+private fun RotateIcon() {
+    Canvas(modifier = Modifier.size(22.dp)) {
+        val width = size.width
+        val height = size.height
+        // Rotated phone outline.
+        drawRoundRect(
+            color = Color.White,
+            topLeft = Offset(width * 0.3f, height * 0.16f),
+            size = Size(width * 0.4f, height * 0.68f),
+            cornerRadius = CornerRadius(width * 0.1f),
+            style = Stroke(width = width * 0.08f),
+        )
+        // Rotation arrow.
+        drawArc(
+            color = Color.White,
+            startAngle = -80f,
+            sweepAngle = 220f,
+            useCenter = false,
+            topLeft = Offset(width * 0.08f, height * 0.08f),
+            size = Size(width * 0.84f, height * 0.84f),
+            style = Stroke(width = width * 0.07f),
+        )
+        val arrow = Path().apply {
+            moveTo(width * 0.78f, height * 0.3f)
+            lineTo(width * 0.98f, height * 0.34f)
+            lineTo(width * 0.82f, height * 0.48f)
+            close()
+        }
+        drawPath(path = arrow, color = Color.White)
     }
 }
 
@@ -760,7 +967,9 @@ private val AccentColor = Color(0xFFFF9F0A)
 private val PLAYBACK_RATES = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)
 
 private const val AUTO_HIDE_DELAY_MS = 3_500L
+private const val AUTO_HIDE_POLL_MS = 250L
 private const val SEEK_FEEDBACK_DURATION_MS = 750L
+private const val ORIENTATION_FEEDBACK_DURATION_MS = 1_200L
 private const val SCRUB_COMMAND_INTERVAL_MS = 80L
 private const val SEEK_STEP_SECONDS = 15.0
 private const val DISMISS_THRESHOLD = 180f

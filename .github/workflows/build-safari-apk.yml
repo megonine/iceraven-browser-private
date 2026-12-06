@@ -1,8 +1,12 @@
 name: Build Safari Player APK
 
-# Cloud build of the modified Iceraven browser so that no local Android SDK /
-# Android Studio installation is required. Builds the `forkDebug` variant and
-# publishes the ABI split APKs (including the x86_64 one used by LDPlayer).
+# Cloud builds of the modified Iceraven browser so that no local Android SDK /
+# Android Studio installation is required.
+#
+#  - build              : forkDebug variant (debuggable, for logs/development)
+#  - build-release      : forkRelease variant (R8 minified + resource shrunk +
+#                         signed in CI) which is the build to use for daily use
+#                         and for performance testing on a real device.
 
 on:
   push:
@@ -89,5 +93,114 @@ jobs:
         with:
           name: iceraven-safari-forkDebug-apks
           path: gradle/build/app/outputs/apk/forkDebug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  build-release:
+    name: Build forkRelease performance APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: 'true'
+          fetch-depth: 1
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          java-version: 17
+          distribution: temurin
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/hostedtoolcache/CodeQL || true
+          sudo rm -rf /usr/local/lib/android/sdk || true
+          df -h /
+
+      - name: Install Android SDK with pieces Gradle skips
+        run: ./automation/iceraven/install-sdk.sh
+
+      - name: Patch on the fly
+        run: |
+          ./automation/iceraven/patch_android_components.sh
+          ./automation/iceraven/setup_venv.sh
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+
+      - name: Generate release signing keystore
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/iceraven-release.jks" \
+            -storepass iceraven -keypass iceraven \
+            -alias iceraven -keyalg RSA -keysize 4096 -validity 10000 \
+            -dname "CN=Iceraven Safari, OU=Development, O=Iceraven, L=Dev, ST=Dev, C=US"
+
+      - name: Build forkRelease variant of app (minified + shrunk)
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=4g -Xms1g -Xmx7g -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dev/stderr"
+        run: |
+          /usr/bin/time -v ./gradlew app:assembleForkRelease -PversionName=1.0.0 --build-cache --stacktrace --no-daemon
+
+      - name: Sign and verify release APKs
+        run: |
+          set -euo pipefail
+          SDK_ROOT="$HOME/android-sdk/android-sdk-linux"
+          BUILD_TOOLS="$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -1)"
+          echo "Using build-tools: $BUILD_TOOLS"
+          mkdir -p dist-release
+          for apk in gradle/build/app/outputs/apk/forkRelease/*.apk; do
+            raw_name="$(basename "$apk")"
+            name="${raw_name/-unsigned.apk/.apk}"
+            "$BUILD_TOOLS/zipalign" -p -f 4 "$apk" "$RUNNER_TEMP/$name"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks "$RUNNER_TEMP/iceraven-release.jks" \
+              --ks-pass pass:iceraven --key-pass pass:iceraven \
+              --out "dist-release/$name" "$RUNNER_TEMP/$name"
+            "$BUILD_TOOLS/apksigner" verify --print-certs "dist-release/$name"
+          done
+          ls -alh dist-release/
+
+      - name: Verify release build (minified, not debuggable, extension packaged)
+        run: |
+          set -euo pipefail
+          SDK_ROOT="$HOME/android-sdk/android-sdk-linux"
+          BUILD_TOOLS="$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -1)"
+          echo "--- R8 mapping file (proves minification ran) ---"
+          ls -lh gradle/build/app/outputs/mapping/forkRelease/mapping.txt || true
+          for apk in dist-release/*.apk; do
+            echo "=== $apk ==="
+            "$BUILD_TOOLS/aapt" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code)" || true
+            if "$BUILD_TOOLS/aapt" dump badging "$apk" | grep -q "application-debuggable"; then
+              echo "WARNING: $apk is debuggable"
+            fi
+            if ! unzip -l "$apk" | grep -q "assets/extensions/safari_player/safari_player_content.js"; then
+              echo "ERROR: built-in Safari player extension assets missing from $apk"
+              exit 1
+            fi
+            unzip -l "$apk" | grep "assets/extensions/safari_player/" || true
+          done
+          cd dist-release && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: List release outputs
+        if: always()
+        run: |
+          /usr/bin/ls -alh gradle/build/app/outputs/apk/forkRelease/ || true
+          /usr/bin/find gradle/build/app/outputs -name '*.apk' -printf '%p %s bytes\n' || true
+          df -h /
+
+      - name: Upload release APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: iceraven-safari-forkRelease-apks
+          path: |
+            dist-release/*.apk
+            dist-release/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14

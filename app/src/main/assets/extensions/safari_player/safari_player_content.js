@@ -5,40 +5,64 @@
 /*
  * Iceraven Safari Player content script.
  *
- * Detects when a <video> element (or a container that wraps one) enters
- * DOM fullscreen, hides the page's own playback controls and reports real
- * time playback state to the native Safari-style player overlay through
- * GeckoView native messaging. It also receives playback commands from the
- * native side.
+ * Detects when a <video> element (or a container that wraps one) enters DOM
+ * fullscreen, hides the page's own playback controls (and disables
+ * Picture-in-Picture for that element), then reports playback state to the
+ * native Safari-style player overlay through GeckoView native messaging and
+ * receives playback commands from the native side.
+ *
+ * Performance notes:
+ *  - State is driven by requestVideoFrameCallback where available. The frame
+ *    callback provides mediaTime, so the script does not need to poll
+ *    video.currentTime. A throttled timer is only used as a fallback for
+ *    engines without requestVideoFrameCallback.
+ *  - Media properties (duration/rate/muted/video size) are cached and only
+ *    refreshed when their corresponding events fire.
+ *  - State messages are throttled and de-duplicated, and all media event
+ *    listeners are registered as passive.
  */
 (() => {
   "use strict";
 
   const NATIVE_APP = "safariPlayer";
   const ACTIVE_CLASS = "__safari_player_active";
-  const STATE_INTERVAL_MS = 250;
+  const MIN_STATE_INTERVAL_MS = 200;
+  const FALLBACK_POLL_MS = 250;
 
   const MEDIA_EVENTS = [
-    "timeupdate",
     "play",
     "playing",
     "pause",
     "ratechange",
     "volumechange",
     "durationchange",
-    "seeking",
-    "seeked",
     "loadedmetadata",
+    "resize",
+    "seeked",
     "ended",
   ];
+
+  const LISTENER_OPTIONS = { capture: true, passive: true };
 
   let port = null;
   let active = false;
   let video = null;
-  let stateTimer = null;
+  let fallbackTimer = null;
+  let frameCallbackId = null;
   let controlObserver = null;
   let originalControls = null;
+  let originalDisablePip = null;
   let lastStateJson = null;
+  let lastSendAt = 0;
+
+  // Cached media properties: only refreshed by their own events.
+  let cachedPaused = true;
+  let cachedDuration = 0;
+  let cachedRate = 1;
+  let cachedMuted = false;
+  let cachedVideoWidth = 0;
+  let cachedVideoHeight = 0;
+  let lastKnownTime = 0;
 
   function extensionApi() {
     if (typeof browser !== "undefined" && browser && browser.runtime) {
@@ -115,19 +139,31 @@
     return null;
   }
 
-  function buildState(type) {
+  function refreshCaches(readTime) {
     if (!video) {
-      return { type };
+      return;
     }
+    cachedPaused = !!video.paused;
+    cachedDuration = safeNumber(video.duration, 0);
+    cachedRate = safeNumber(video.playbackRate, 1);
+    cachedMuted = !!video.muted;
+    cachedVideoWidth = safeNumber(video.videoWidth, 0);
+    cachedVideoHeight = safeNumber(video.videoHeight, 0);
+    if (readTime) {
+      lastKnownTime = safeNumber(video.currentTime, 0);
+    }
+  }
+
+  function buildState(type) {
     return {
       type,
-      paused: !!video.paused,
-      currentTime: safeNumber(video.currentTime, 0),
-      duration: safeNumber(video.duration, 0),
-      playbackRate: safeNumber(video.playbackRate, 1),
-      muted: !!video.muted,
-      videoWidth: safeNumber(video.videoWidth, 0),
-      videoHeight: safeNumber(video.videoHeight, 0),
+      paused: cachedPaused,
+      currentTime: lastKnownTime,
+      duration: cachedDuration,
+      playbackRate: cachedRate,
+      muted: cachedMuted,
+      videoWidth: cachedVideoWidth,
+      videoHeight: cachedVideoHeight,
     };
   }
 
@@ -138,13 +174,77 @@
     if (!port && !ensurePort()) {
       return;
     }
+    const now = Date.now();
+    if (!force && now - lastSendAt < MIN_STATE_INTERVAL_MS) {
+      return;
+    }
     const state = buildState("state");
     const json = JSON.stringify(state);
     if (!force && json === lastStateJson) {
       return;
     }
     lastStateJson = json;
+    lastSendAt = now;
     send(state);
+  }
+
+  function startFrameLoop() {
+    if (!video || frameCallbackId !== null) {
+      return;
+    }
+    if (typeof video.requestVideoFrameCallback !== "function") {
+      return;
+    }
+    const onFrame = (now, metadata) => {
+      frameCallbackId = null;
+      if (!active || !video) {
+        return;
+      }
+      if (metadata && typeof metadata.mediaTime === "number") {
+        lastKnownTime = metadata.mediaTime;
+      }
+      cachedPaused = false;
+      sendState(false);
+      if (!cachedPaused) {
+        frameCallbackId = video.requestVideoFrameCallback(onFrame);
+      }
+    };
+    frameCallbackId = video.requestVideoFrameCallback(onFrame);
+  }
+
+  function stopFrameLoop() {
+    if (
+      video &&
+      frameCallbackId !== null &&
+      typeof video.cancelVideoFrameCallback === "function"
+    ) {
+      try {
+        video.cancelVideoFrameCallback(frameCallbackId);
+      } catch (e) {
+        /* Ignore. */
+      }
+    }
+    frameCallbackId = null;
+  }
+
+  function startFallbackTimer() {
+    if (fallbackTimer !== null) {
+      return;
+    }
+    fallbackTimer = setInterval(() => {
+      if (!active || !video || cachedPaused) {
+        return;
+      }
+      lastKnownTime = safeNumber(video.currentTime, lastKnownTime);
+      sendState(false);
+    }, FALLBACK_POLL_MS);
+  }
+
+  function stopFallbackTimer() {
+    if (fallbackTimer !== null) {
+      clearInterval(fallbackTimer);
+      fallbackTimer = null;
+    }
   }
 
   function disableNativeControls() {
@@ -152,8 +252,25 @@
       return;
     }
     originalControls = !!video.controls;
+    originalDisablePip =
+      typeof video.disablePictureInPicture === "boolean"
+        ? video.disablePictureInPicture
+        : null;
     try {
       video.controls = false;
+    } catch (e) {
+      /* Ignore. */
+    }
+    // No Picture-in-Picture for the fullscreen player.
+    if (originalDisablePip !== null) {
+      try {
+        video.disablePictureInPicture = true;
+      } catch (e) {
+        /* Ignore. */
+      }
+    }
+    try {
+      video.setAttribute("disablepictureinpicture", "");
     } catch (e) {
       /* Ignore. */
     }
@@ -186,12 +303,72 @@
       } catch (e) {
         /* Ignore. */
       }
+      try {
+        video.removeAttribute("disablepictureinpicture");
+      } catch (e) {
+        /* Ignore. */
+      }
+      if (originalDisablePip !== null) {
+        try {
+          video.disablePictureInPicture = originalDisablePip;
+        } catch (e) {
+          /* Ignore. */
+        }
+      }
     }
     originalControls = null;
+    originalDisablePip = null;
   }
 
-  function onMediaEvent() {
-    sendState(false);
+  function onMediaEvent(event) {
+    if (!video || !active) {
+      return;
+    }
+    switch (event.type) {
+      case "play":
+      case "playing":
+        cachedPaused = false;
+        startFrameLoop();
+        sendState(true);
+        break;
+      case "pause":
+        cachedPaused = true;
+        stopFrameLoop();
+        sendState(true);
+        break;
+      case "ratechange":
+        cachedRate = safeNumber(video.playbackRate, 1);
+        sendState(true);
+        break;
+      case "volumechange":
+        cachedMuted = !!video.muted;
+        sendState(true);
+        break;
+      case "durationchange":
+      case "loadedmetadata":
+        cachedDuration = safeNumber(video.duration, 0);
+        cachedVideoWidth = safeNumber(video.videoWidth, 0);
+        cachedVideoHeight = safeNumber(video.videoHeight, 0);
+        sendState(true);
+        break;
+      case "resize":
+        cachedVideoWidth = safeNumber(video.videoWidth, 0);
+        cachedVideoHeight = safeNumber(video.videoHeight, 0);
+        sendState(true);
+        break;
+      case "seeked":
+        lastKnownTime = safeNumber(video.currentTime, 0);
+        sendState(true);
+        break;
+      case "ended":
+        cachedPaused = true;
+        stopFrameLoop();
+        sendState(true);
+        break;
+      default:
+        sendState(false);
+        break;
+    }
   }
 
   function attachMediaListeners() {
@@ -199,7 +376,7 @@
       return;
     }
     MEDIA_EVENTS.forEach((name) => {
-      video.addEventListener(name, onMediaEvent, true);
+      video.addEventListener(name, onMediaEvent, LISTENER_OPTIONS);
     });
   }
 
@@ -208,7 +385,7 @@
       return;
     }
     MEDIA_EVENTS.forEach((name) => {
-      video.removeEventListener(name, onMediaEvent, true);
+      video.removeEventListener(name, onMediaEvent, LISTENER_OPTIONS);
     });
   }
 
@@ -216,6 +393,8 @@
     video = candidate;
     active = true;
     lastStateJson = null;
+    lastSendAt = 0;
+    refreshCaches(true);
     ensurePort();
     send(buildState("activate"));
     disableNativeControls();
@@ -224,17 +403,18 @@
       root.classList.add(ACTIVE_CLASS);
     }
     attachMediaListeners();
-    if (stateTimer) {
-      clearInterval(stateTimer);
+    if (typeof video.requestVideoFrameCallback === "function") {
+      if (!cachedPaused) {
+        startFrameLoop();
+      }
+    } else {
+      startFallbackTimer();
     }
-    stateTimer = setInterval(() => sendState(false), STATE_INTERVAL_MS);
   }
 
   function stopPlayback() {
-    if (stateTimer) {
-      clearInterval(stateTimer);
-      stateTimer = null;
-    }
+    stopFrameLoop();
+    stopFallbackTimer();
     detachMediaListeners();
     restoreNativeControls();
     const root = document.documentElement;
@@ -265,6 +445,7 @@
     const duration = safeNumber(video.duration, 0);
     const target = Math.max(0, value);
     video.currentTime = duration > 0 ? Math.min(target, duration) : target;
+    lastKnownTime = video.currentTime;
   }
 
   function seekBy(delta) {
@@ -336,6 +517,7 @@
     } catch (e) {
       /* Ignore failing playback commands. */
     }
+    refreshCaches(true);
     sendState(true);
   }
 
