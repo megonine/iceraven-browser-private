@@ -63,6 +63,11 @@
   let cachedVideoWidth = 0;
   let cachedVideoHeight = 0;
   let lastKnownTime = 0;
+  // Incremented for every scrub seek so stale "seeked" notifications are ignored and
+  // the native preview only captures the frame of the latest target position.
+  let scrubSeekGeneration = 0;
+  // Pending scrub seek: { generation, target, timer }. A single seeked handler picks it up.
+  let scrubPending = null;
 
   function extensionApi() {
     if (typeof browser !== "undefined" && browser && browser.runtime) {
@@ -358,6 +363,17 @@
         break;
       case "seeked":
         lastKnownTime = safeNumber(video.currentTime, 0);
+        if (scrubPending && !video.seeking) {
+          // The scrub seek really settled at the requested position: let the native
+          // preview capture the freshly presented frame.
+          const pendingGeneration = scrubPending.generation;
+          const pendingTarget = scrubPending.target;
+          const settledAt = safeNumber(video.currentTime, pendingTarget);
+          clearPendingScrub();
+          if (Math.abs(settledAt - pendingTarget) <= 0.5) {
+            notifyScrubFrameReady(pendingGeneration);
+          }
+        }
         sendState(true);
         break;
       case "ended":
@@ -413,6 +429,7 @@
   }
 
   function stopPlayback() {
+    clearPendingScrub();
     stopFrameLoop();
     stopFallbackTimer();
     detachMediaListeners();
@@ -438,13 +455,65 @@
     }
   }
 
-  function seekTo(value) {
+  /** Asks the native host to capture the currently presented frame for the seek preview. */
+  function notifyScrubFrameReady(generation) {
+    if (!video || !active) {
+      return;
+    }
+    let sent = false;
+    const sendOnce = () => {
+      if (sent || generation !== scrubSeekGeneration) {
+        return;
+      }
+      sent = true;
+      send({ type: "scrubFrame" });
+    };
+    const timeoutId = setTimeout(sendOnce, 250);
+    if (typeof video.requestVideoFrameCallback === "function") {
+      try {
+        video.requestVideoFrameCallback(function () {
+          clearTimeout(timeoutId);
+          sendOnce();
+        });
+      } catch (e) {
+        /* Fall back to the timeout. */
+      }
+    }
+  }
+
+  function clearPendingScrub() {
+    if (scrubPending) {
+      if (scrubPending.timer) {
+        clearTimeout(scrubPending.timer);
+      }
+      scrubPending = null;
+    }
+  }
+
+  function seekTo(value, fromScrub) {
     if (!video) {
       return;
     }
     const duration = safeNumber(video.duration, 0);
     const target = Math.max(0, value);
-    video.currentTime = duration > 0 ? Math.min(target, duration) : target;
+    const clamped = duration > 0 ? Math.min(target, duration) : target;
+    if (fromScrub) {
+      clearPendingScrub();
+      const generation = ++scrubSeekGeneration;
+      scrubPending = {
+        generation: generation,
+        target: clamped,
+        // Unbuffered/unseekable media may never fire "seeked"; capture the best available
+        // frame after a short grace period instead.
+        timer: setTimeout(function () {
+          if (scrubPending && scrubPending.generation === generation) {
+            scrubPending = null;
+            notifyScrubFrameReady(generation);
+          }
+        }, 500),
+      };
+    }
+    video.currentTime = clamped;
     lastKnownTime = video.currentTime;
   }
 
@@ -492,7 +561,9 @@
           video.pause();
           break;
         case "seekTo":
-          seekTo(value);
+          // Scrubs come from the native seek preview: notify the host once the seek
+          // actually settled so it captures the frame at the target position.
+          seekTo(value, true);
           break;
         case "seekBy":
           seekBy(value);

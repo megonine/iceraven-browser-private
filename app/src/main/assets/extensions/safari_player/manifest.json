@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "name": "Iceraven Safari Player",
   "description": "Native Safari-style fullscreen video player bridge for Iceraven.",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "browser_specific_settings": {
     "gecko": {
       "id": "safari-player@forkmaintainers.org"

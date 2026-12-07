@@ -9,7 +9,11 @@ package org.mozilla.fenix.safariplayer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
@@ -91,6 +95,16 @@ object SafariPlayerBridge {
 
     /** The current playback state of the fullscreen video, if any. */
     val state: StateFlow<SafariPlayerState> = _state.asStateFlow()
+
+    // Signals from the content script that a scrub seek settled and the seek preview
+    // should capture the freshly presented frame (once per settled target position).
+    private val _scrubFrameRequests = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /** Requests a seek-preview frame capture from the engine view. */
+    val scrubFrameRequests: SharedFlow<Unit> = _scrubFrameRequests.asSharedFlow()
 
     private var activeSessionId: String? = null
     private var extension: WebExtension? = null
@@ -182,7 +196,10 @@ object SafariPlayerBridge {
     /** Mirrors a message received on a native messaging port into [state]. */
     fun onPortMessage(sessionId: String, message: Any) {
         val json = message as? JSONObject ?: return
-        lastMessages[sessionId] = json
+        val messageType = json.optString("type")
+        if (messageType == "activate" || messageType == "state") {
+            lastMessages[sessionId] = json
+        }
         if (sessionId != activeSessionId) {
             return
         }
@@ -194,6 +211,7 @@ object SafariPlayerBridge {
         when (json.optString("type")) {
             "activate", "state" -> _state.value = current.updatedFrom(json)
             "deactivate" -> _state.value = SafariPlayerState()
+            "scrubFrame" -> _scrubFrameRequests.tryEmit(Unit)
             else -> Unit
         }
     }

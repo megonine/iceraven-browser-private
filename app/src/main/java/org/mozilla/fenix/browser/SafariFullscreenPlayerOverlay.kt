@@ -77,6 +77,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -140,6 +141,7 @@ fun SafariFullscreenPlayerOverlay(
     var controlsVisible by remember { mutableStateOf(true) }
     var scrubbing by remember { mutableStateOf(false) }
     val scrubTarget = remember { mutableStateOf<Double?>(null) }
+    var bottomScrubLastSeekAt by remember { mutableStateOf(0L) }
     var zoom by remember { mutableStateOf(1f) }
     var dismissOffset by remember { mutableStateOf(0f) }
     var feedbackToken by remember { mutableStateOf(0) }
@@ -150,36 +152,32 @@ fun SafariFullscreenPlayerOverlay(
     val previewBitmap = remember { mutableStateOf<Bitmap?>(null) }
     val currentOnCaptureFrame by rememberUpdatedState(onCaptureFrame)
 
-    // While a scrub is in progress, capture a frame snapshot when the (approximate) target has
-    // moved far enough, so the seek preview can show the actual video frame. Captures are
-    // deliberately infrequent: each one is a full-size engine pixel copy and the scrub gesture
-    // must stay smooth. The loop stops (and the preview clears) as soon as the scrub ends.
+    // The content script reports every time a scrub seek actually settled, so the preview
+    // captures the frame at the target position instead of whatever frame happened to be
+    // composited when a timer fired. Captures stay throttled because each one is a full-size
+    // engine pixel copy and the scrub gesture must stay smooth.
     LaunchedEffect(scrubbing) {
         if (!scrubbing) {
             return@LaunchedEffect
         }
         previewBitmap.value = null
-        var lastCapturedTarget = Double.NaN
+        var lastCaptureAt = 0L
         try {
-            while (true) {
-                val target = scrubTarget.value
-                if (
-                    target != null &&
-                    (
-                        lastCapturedTarget.isNaN() ||
-                            abs(target - lastCapturedTarget) >= SCRUB_PREVIEW_MIN_TARGET_DELTA_S
-                        )
-                ) {
-                    lastCapturedTarget = target
-                    currentOnCaptureFrame { bitmap ->
-                        // Ignore null/transient failures (the time badge stays visible instead of
-                        // flickering) and ignore results that land after the scrub ended.
-                        if (bitmap != null && scrubbing) {
-                            previewBitmap.value = bitmap
-                        }
+            SafariPlayerBridge.scrubFrameRequests.collect {
+                // Defer instead of dropping: the latest settled target must get a frame even
+                // when several requests arrive inside the throttle window.
+                val wait = SCRUB_FRAME_MIN_CAPTURE_INTERVAL_MS - (System.currentTimeMillis() - lastCaptureAt)
+                if (wait > 0) {
+                    delay(wait)
+                }
+                lastCaptureAt = System.currentTimeMillis()
+                currentOnCaptureFrame { bitmap ->
+                    // Ignore null/transient failures and stale results that land after the
+                    // scrub ended (the time badge stays visible instead of a flash).
+                    if (bitmap != null && scrubTarget.value != null) {
+                        previewBitmap.value = bitmap
                     }
                 }
-                delay(SCRUB_FRAME_CAPTURE_INTERVAL_MS)
             }
         } finally {
             previewBitmap.value = null
@@ -512,7 +510,15 @@ fun SafariFullscreenPlayerOverlay(
                 },
                 onScrub = { fraction ->
                     val duration = SafariPlayerBridge.state.value.duration.coerceAtLeast(0.0)
-                    scrubTarget.value = fraction.toDouble() * duration
+                    val target = fraction.toDouble() * duration
+                    scrubTarget.value = target
+                    // Keep sending throttled seeks while the bar is dragged so the page
+                    // settles on the target and the preview captures its frame.
+                    val now = System.currentTimeMillis()
+                    if (now - bottomScrubLastSeekAt >= SCRUB_COMMAND_INTERVAL_MS) {
+                        bottomScrubLastSeekAt = now
+                        SafariPlayerBridge.seekTo(target)
+                    }
                 },
                 onScrubEnd = {
                     scrubTarget.value?.let { target -> SafariPlayerBridge.seekTo(target) }
@@ -1061,8 +1067,7 @@ private const val AUTO_HIDE_DELAY_MS = 3_500L
 private const val SEEK_FEEDBACK_DURATION_MS = 750L
 private const val ORIENTATION_FEEDBACK_DURATION_MS = 1_200L
 private const val SCRUB_COMMAND_INTERVAL_MS = 80L
-private const val SCRUB_FRAME_CAPTURE_INTERVAL_MS = 320L
-private const val SCRUB_PREVIEW_MIN_TARGET_DELTA_S = 1.5
+private const val SCRUB_FRAME_MIN_CAPTURE_INTERVAL_MS = 150L
 private const val SEEK_STEP_SECONDS = 10.0
 private const val DISMISS_THRESHOLD = 180f
 
