@@ -163,7 +163,13 @@ fun SafariFullscreenPlayerOverlay(
         previewBitmap.value = null
         var lastCaptureAt = 0L
         try {
-            SafariPlayerBridge.scrubFrameRequests.collect {
+            SafariPlayerBridge.scrubFrameRequests.collect { capturedTarget ->
+                // Only display frames whose settled target is still the position under the
+                // finger; a superseded seek must never overwrite the preview.
+                val liveTarget = scrubTarget.value
+                if (liveTarget == null || abs(capturedTarget - liveTarget) > SCRUB_TARGET_MATCH_TOLERANCE_S) {
+                    return@collect
+                }
                 // Defer instead of dropping: the latest settled target must get a frame even
                 // when several requests arrive inside the throttle window.
                 val wait = SCRUB_FRAME_MIN_CAPTURE_INTERVAL_MS - (System.currentTimeMillis() - lastCaptureAt)
@@ -172,8 +178,7 @@ fun SafariFullscreenPlayerOverlay(
                 }
                 lastCaptureAt = System.currentTimeMillis()
                 currentOnCaptureFrame { bitmap ->
-                    // Ignore null/transient failures and stale results that land after the
-                    // scrub ended (the time badge stays visible instead of a flash).
+                    // Ignore null/transient failures: the last good frame stays visible.
                     if (bitmap != null && scrubTarget.value != null) {
                         previewBitmap.value = bitmap
                     }
@@ -310,7 +315,7 @@ fun SafariFullscreenPlayerOverlay(
                                     val now = System.currentTimeMillis()
                                     if (now - lastScrubSend >= SCRUB_COMMAND_INTERVAL_MS) {
                                         lastScrubSend = now
-                                        SafariPlayerBridge.seekTo(target)
+                                        SafariPlayerBridge.scrubTo(target)
                                     }
                                     change.consume()
                                 }
@@ -328,6 +333,7 @@ fun SafariFullscreenPlayerOverlay(
                         if (cancelled) {
                             when (mode) {
                                 MODE_SCRUB -> {
+                                    SafariPlayerBridge.endScrub()
                                     scrubTarget.value = null
                                     scrubbing = false
                                 }
@@ -346,8 +352,9 @@ fun SafariFullscreenPlayerOverlay(
                             when (mode) {
                                 MODE_SCRUB -> {
                                     scrubTarget.value?.let { target ->
-                                        SafariPlayerBridge.seekTo(target)
+                                        SafariPlayerBridge.scrubTo(target)
                                     }
+                                    SafariPlayerBridge.endScrub()
                                     scrubTarget.value = null
                                     scrubbing = false
                                 }
@@ -517,11 +524,12 @@ fun SafariFullscreenPlayerOverlay(
                     val now = System.currentTimeMillis()
                     if (now - bottomScrubLastSeekAt >= SCRUB_COMMAND_INTERVAL_MS) {
                         bottomScrubLastSeekAt = now
-                        SafariPlayerBridge.seekTo(target)
+                        SafariPlayerBridge.scrubTo(target)
                     }
                 },
                 onScrubEnd = {
-                    scrubTarget.value?.let { target -> SafariPlayerBridge.seekTo(target) }
+                    scrubTarget.value?.let { target -> SafariPlayerBridge.scrubTo(target) }
+                    SafariPlayerBridge.endScrub()
                     scrubTarget.value = null
                     scrubbing = false
                 },
@@ -1067,7 +1075,8 @@ private const val AUTO_HIDE_DELAY_MS = 3_500L
 private const val SEEK_FEEDBACK_DURATION_MS = 750L
 private const val ORIENTATION_FEEDBACK_DURATION_MS = 1_200L
 private const val SCRUB_COMMAND_INTERVAL_MS = 80L
-private const val SCRUB_FRAME_MIN_CAPTURE_INTERVAL_MS = 150L
+private const val SCRUB_FRAME_MIN_CAPTURE_INTERVAL_MS = 200L
+private const val SCRUB_TARGET_MATCH_TOLERANCE_S = 0.4
 private const val SEEK_STEP_SECONDS = 10.0
 private const val DISMISS_THRESHOLD = 180f
 

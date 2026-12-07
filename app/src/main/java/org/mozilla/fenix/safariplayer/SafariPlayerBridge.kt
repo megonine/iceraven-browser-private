@@ -73,6 +73,8 @@ object SafariPlayerBridge {
     private const val ACTION_PAUSE = "pause"
     private const val ACTION_SEEK_TO = "seekTo"
     private const val ACTION_SEEK_BY = "seekBy"
+    private const val ACTION_SCRUB_TO = "scrubTo"
+    private const val ACTION_SCRUB_END = "scrubEnd"
     private const val ACTION_SET_RATE = "setRate"
     private const val ACTION_TOGGLE_MUTE = "toggleMute"
 
@@ -98,13 +100,13 @@ object SafariPlayerBridge {
 
     // Signals from the content script that a scrub seek settled and the seek preview
     // should capture the freshly presented frame (once per settled target position).
-    private val _scrubFrameRequests = MutableSharedFlow<Unit>(
+    private val _scrubFrameRequests = MutableSharedFlow<Double>(
         extraBufferCapacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 
-    /** Requests a seek-preview frame capture from the engine view. */
-    val scrubFrameRequests: SharedFlow<Unit> = _scrubFrameRequests.asSharedFlow()
+    /** Reports the settled scrub target whose frame should be captured for the preview. */
+    val scrubFrameRequests: SharedFlow<Double> = _scrubFrameRequests.asSharedFlow()
 
     private var activeSessionId: String? = null
     private var extension: WebExtension? = null
@@ -211,7 +213,12 @@ object SafariPlayerBridge {
         when (json.optString("type")) {
             "activate", "state" -> _state.value = current.updatedFrom(json)
             "deactivate" -> _state.value = SafariPlayerState()
-            "scrubFrame" -> _scrubFrameRequests.tryEmit(Unit)
+            "scrubFrame" -> {
+                val target = json.optDouble("target", Double.NaN)
+                if (!target.isNaN()) {
+                    _scrubFrameRequests.tryEmit(target)
+                }
+            }
             else -> Unit
         }
     }
@@ -262,6 +269,16 @@ object SafariPlayerBridge {
     /** Seeks the fullscreen video by the provided delta in seconds. */
     fun seekBy(seconds: Double) {
         sendCommand(ACTION_SEEK_BY, seconds)
+    }
+
+    /** Seeks the fullscreen video to the provided scrub target and requests a preview frame. */
+    fun scrubTo(seconds: Double) {
+        sendCommand(ACTION_SCRUB_TO, seconds)
+    }
+
+    /** Ends a scrub gesture and lets the content script resume playback if needed. */
+    fun endScrub() {
+        sendCommand(ACTION_SCRUB_END)
     }
 
     /** Sets the playback rate of the fullscreen video. */

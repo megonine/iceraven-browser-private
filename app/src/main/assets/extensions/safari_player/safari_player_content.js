@@ -65,9 +65,16 @@
   let lastKnownTime = 0;
   // Incremented for every scrub seek so stale "seeked" notifications are ignored and
   // the native preview only captures the frame of the latest target position.
-  let scrubSeekGeneration = 0;
-  // Pending scrub seek: { generation, target, timer }. A single seeked handler picks it up.
-  let scrubPending = null;
+  // Seek-preview scrub state: while scrubbing, playback is paused and seeks are coalesced to
+  // the newest target, so each captured frame matches the position under the finger.
+  let scrubActive = false;
+  let scrubWasPaused = true;
+  let scrubPendingTarget = null;
+  let scrubSeekInFlight = false;
+  let scrubRequestId = 0;
+  let scrubIdleTimer = null;
+  let scrubFrameCallbackId = null;
+  let scrubFallbackTimer = null;
 
   function extensionApi() {
     if (typeof browser !== "undefined" && browser && browser.runtime) {
@@ -363,17 +370,6 @@
         break;
       case "seeked":
         lastKnownTime = safeNumber(video.currentTime, 0);
-        if (scrubPending && !video.seeking) {
-          // The scrub seek really settled at the requested position: let the native
-          // preview capture the freshly presented frame.
-          const pendingGeneration = scrubPending.generation;
-          const pendingTarget = scrubPending.target;
-          const settledAt = safeNumber(video.currentTime, pendingTarget);
-          clearPendingScrub();
-          if (Math.abs(settledAt - pendingTarget) <= 0.5) {
-            notifyScrubFrameReady(pendingGeneration);
-          }
-        }
         sendState(true);
         break;
       case "ended":
@@ -429,7 +425,7 @@
   }
 
   function stopPlayback() {
-    clearPendingScrub();
+    endScrub(false);
     stopFrameLoop();
     stopFallbackTimer();
     detachMediaListeners();
@@ -455,65 +451,137 @@
     }
   }
 
-  /** Asks the native host to capture the currently presented frame for the seek preview. */
-  function notifyScrubFrameReady(generation) {
+  function cancelScrubSeek() {
+    if (scrubFrameCallbackId !== null && typeof video.cancelVideoFrameCallback === "function") {
+      try {
+        video.cancelVideoFrameCallback(scrubFrameCallbackId);
+      } catch (e) {
+        /* Ignore. */
+      }
+    }
+    scrubFrameCallbackId = null;
+    if (scrubFallbackTimer) {
+      clearTimeout(scrubFallbackTimer);
+      scrubFallbackTimer = null;
+    }
+    scrubSeekInFlight = false;
+  }
+
+  function sendScrubFrame(target) {
     if (!video || !active) {
       return;
     }
-    let sent = false;
-    const sendOnce = () => {
-      if (sent || generation !== scrubSeekGeneration) {
-        return;
-      }
-      sent = true;
-      send({ type: "scrubFrame" });
-    };
-    const timeoutId = setTimeout(sendOnce, 250);
+    send({ type: "scrubFrame", target: target });
+  }
+
+  function startNextScrubSeek() {
+    if (!scrubActive || scrubSeekInFlight || scrubPendingTarget === null || !video) {
+      return;
+    }
+    const target = scrubPendingTarget;
+    scrubPendingTarget = null;
+    const requestId = ++scrubRequestId;
+    scrubSeekInFlight = true;
+    // Register the frame callback BEFORE changing currentTime: Gecko schedules rVFC from
+    // video frame invalidations, so a callback registered after the seek can miss the frame
+    // (and while paused it would never fire, leaving the old frame visible).
     if (typeof video.requestVideoFrameCallback === "function") {
       try {
-        video.requestVideoFrameCallback(function () {
-          clearTimeout(timeoutId);
-          sendOnce();
+        scrubFrameCallbackId = video.requestVideoFrameCallback(function () {
+          scrubFrameCallbackId = null;
+          if (requestId !== scrubRequestId) {
+            return;
+          }
+          if (scrubFallbackTimer) {
+            clearTimeout(scrubFallbackTimer);
+            scrubFallbackTimer = null;
+          }
+          scrubSeekInFlight = false;
+          sendScrubFrame(target);
+          startNextScrubSeek();
         });
       } catch (e) {
-        /* Fall back to the timeout. */
+        scrubFrameCallbackId = null;
+      }
+    }
+    try {
+      video.currentTime = target;
+    } catch (e) {
+      /* Ignore. */
+    }
+    lastKnownTime = target;
+    // Fallback for unseekable media / engines where rVFC does not fire while paused.
+    scrubFallbackTimer = setTimeout(function () {
+      if (requestId !== scrubRequestId) {
+        return;
+      }
+      cancelScrubSeek();
+      sendScrubFrame(target);
+      startNextScrubSeek();
+    }, 400);
+  }
+
+  function beginScrub() {
+    if (scrubActive || !video) {
+      return;
+    }
+    scrubActive = true;
+    scrubWasPaused = !!video.paused;
+    if (!video.paused) {
+      try {
+        video.pause();
+      } catch (e) {
+        /* Ignore. */
       }
     }
   }
 
-  function clearPendingScrub() {
-    if (scrubPending) {
-      if (scrubPending.timer) {
-        clearTimeout(scrubPending.timer);
-      }
-      scrubPending = null;
+  function endScrub(resume) {
+    if (!scrubActive) {
+      return;
+    }
+    scrubActive = false;
+    scrubPendingTarget = null;
+    if (scrubIdleTimer) {
+      clearTimeout(scrubIdleTimer);
+      scrubIdleTimer = null;
+    }
+    cancelScrubSeek();
+    if (resume && !scrubWasPaused) {
+      attemptPlay();
     }
   }
 
-  function seekTo(value, fromScrub) {
+  function resetScrubIdleTimer() {
+    if (scrubIdleTimer) {
+      clearTimeout(scrubIdleTimer);
+    }
+    scrubIdleTimer = setTimeout(function () {
+      endScrub(true);
+    }, 1500);
+  }
+
+  function scrubTo(value) {
+    if (!video) {
+      return;
+    }
+    beginScrub();
+    const duration = safeNumber(video.duration, 0);
+    const target = Math.max(0, value);
+    // Coalesce: only the newest target is kept. If a seek is in flight its frame is still
+    // reported (it matches its own target); the pending one is started right after.
+    scrubPendingTarget = duration > 0 ? Math.min(target, duration) : target;
+    startNextScrubSeek();
+    resetScrubIdleTimer();
+  }
+
+  function seekTo(value) {
     if (!video) {
       return;
     }
     const duration = safeNumber(video.duration, 0);
     const target = Math.max(0, value);
-    const clamped = duration > 0 ? Math.min(target, duration) : target;
-    if (fromScrub) {
-      clearPendingScrub();
-      const generation = ++scrubSeekGeneration;
-      scrubPending = {
-        generation: generation,
-        target: clamped,
-        // Unbuffered/unseekable media may never fire "seeked"; capture the best available
-        // frame after a short grace period instead.
-        timer: setTimeout(function () {
-          if (scrubPending && scrubPending.generation === generation) {
-            scrubPending = null;
-            notifyScrubFrameReady(generation);
-          }
-        }, 500),
-      };
-    }
-    video.currentTime = clamped;
+    video.currentTime = duration > 0 ? Math.min(target, duration) : target;
     lastKnownTime = video.currentTime;
   }
 
@@ -561,9 +629,13 @@
           video.pause();
           break;
         case "seekTo":
-          // Scrubs come from the native seek preview: notify the host once the seek
-          // actually settled so it captures the frame at the target position.
-          seekTo(value, true);
+          seekTo(value);
+          break;
+        case "scrubTo":
+          scrubTo(value);
+          break;
+        case "scrubEnd":
+          endScrub(true);
           break;
         case "seekBy":
           seekBy(value);

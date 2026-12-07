@@ -2519,7 +2519,7 @@ abstract class BaseBrowserFragment :
                     bitmap.recycle()
                     scaled
                 }
-            if (isMostlyBlack(preview)) {
+            if (isBlankFrame(preview)) {
                 preview.recycle()
                 null
             } else {
@@ -2532,24 +2532,34 @@ abstract class BaseBrowserFragment :
         }
     }
 
-    private fun isMostlyBlack(bitmap: Bitmap): Boolean {
+    private fun isBlankFrame(bitmap: Bitmap): Boolean {
+        // A compositor "clear colour" frame is a single uniform colour (typically black or
+        // white). Legitimate video frames, even very dark scenes, have some luminance spread,
+        // so reject only near-uniform frames instead of dark ones.
         val stepX = (bitmap.width / 8).coerceAtLeast(1)
         val stepY = (bitmap.height / 8).coerceAtLeast(1)
         var samples = 0
-        var luminanceSum = 0L
+        var minLuminance = 255
+        var maxLuminance = 0
         var x = 0
         while (x < bitmap.width) {
             var y = 0
             while (y < bitmap.height) {
                 val pixel = bitmap.getPixel(x, y)
-                luminanceSum +=
+                val luminance =
                     ((pixel shr 16 and 0xFF) + (pixel shr 8 and 0xFF) + (pixel and 0xFF)) / 3
+                if (luminance < minLuminance) {
+                    minLuminance = luminance
+                }
+                if (luminance > maxLuminance) {
+                    maxLuminance = luminance
+                }
                 samples++
                 y += stepY
             }
             x += stepX
         }
-        return samples > 0 && luminanceSum / samples < 8
+        return samples == 0 || maxLuminance - minLuminance < 6
     }
 
     private fun applySafariPlayerTransform(scale: Float, offsetY: Float) {
