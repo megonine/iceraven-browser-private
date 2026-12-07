@@ -7,10 +7,12 @@
 package org.mozilla.fenix.browser
 
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +20,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -46,6 +49,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,8 +59,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
@@ -84,7 +90,8 @@ import org.mozilla.fenix.safariplayer.SafariPlayerBridge
  * selected tab enters DOM fullscreen. It renders a frosted glass control layer
  * on top of the engine view and implements the AVPlayer style gesture system:
  *
- *  - Touch anywhere horizontal scrubbing with a large time preview pill.
+ *  - Touch anywhere horizontal scrubbing with a live video-frame preview and a
+ *    compact time badge (there is no large time bubble).
  *  - Double tap on the left/right third of the screen to seek by 10 seconds.
  *  - Pinch to zoom the engine view between fit (1.0f) and fill.
  *  - Swipe down to interactively shrink and dismiss the fullscreen player.
@@ -108,6 +115,8 @@ import org.mozilla.fenix.safariplayer.SafariPlayerBridge
  * @param onToggleOrientation Called when the rotate button is pressed. Returns
  *   true when the orientation lock was applied, false when the platform refused
  *   it (a visible fallback message is shown in that case).
+ * @param onCaptureFrame Requests a snapshot of the current video frame for the seek-bar
+ *   preview; it is invoked with a small bitmap (or null while the capture is unavailable).
  */
 @Composable
 fun SafariFullscreenPlayerOverlay(
@@ -118,6 +127,7 @@ fun SafariFullscreenPlayerOverlay(
     onDismiss: () -> Unit,
     onClose: () -> Unit,
     onToggleOrientation: () -> Boolean,
+    onCaptureFrame: ((Bitmap?) -> Unit) -> Unit,
 ) {
     val activeFlow = remember {
         SafariPlayerBridge.state.map { it.active }.distinctUntilChanged()
@@ -137,6 +147,44 @@ fun SafariFullscreenPlayerOverlay(
     var orientationFeedback by remember { mutableStateOf<String?>(null) }
     var orientationFeedbackToken by remember { mutableStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
+    val previewBitmap = remember { mutableStateOf<Bitmap?>(null) }
+    val currentOnCaptureFrame by rememberUpdatedState(onCaptureFrame)
+
+    // While a scrub is in progress, capture a frame snapshot when the (approximate) target has
+    // moved far enough, so the seek preview can show the actual video frame. Captures are
+    // deliberately infrequent: each one is a full-size engine pixel copy and the scrub gesture
+    // must stay smooth. The loop stops (and the preview clears) as soon as the scrub ends.
+    LaunchedEffect(scrubbing) {
+        if (!scrubbing) {
+            return@LaunchedEffect
+        }
+        previewBitmap.value = null
+        var lastCapturedTarget = Double.NaN
+        try {
+            while (true) {
+                val target = scrubTarget.value
+                if (
+                    target != null &&
+                    (
+                        lastCapturedTarget.isNaN() ||
+                            abs(target - lastCapturedTarget) >= SCRUB_PREVIEW_MIN_TARGET_DELTA_S
+                        )
+                ) {
+                    lastCapturedTarget = target
+                    currentOnCaptureFrame { bitmap ->
+                        // Ignore null/transient failures (the time badge stays visible instead of
+                        // flickering) and ignore results that land after the scrub ended.
+                        if (bitmap != null && scrubbing) {
+                            previewBitmap.value = bitmap
+                        }
+                    }
+                }
+                delay(SCRUB_FRAME_CAPTURE_INTERVAL_MS)
+            }
+        } finally {
+            previewBitmap.value = null
+        }
+    }
 
     // Auto hide the controls after a few seconds of uninterrupted playback.
     // The playback state is read from the flow directly (not from a snapshot
@@ -475,7 +523,7 @@ fun SafariFullscreenPlayerOverlay(
             )
         }
 
-        ScrubPreview(scrubTarget = scrubTarget)
+        ScrubPreview(scrubTarget = scrubTarget, previewFrame = previewBitmap)
 
         if (feedbackToken > 0) {
             Box(
@@ -647,33 +695,60 @@ private fun BottomControls(
     }
 }
 
-/** Large centred time preview shown while scrubbing. */
+/**
+ * Seek preview shown while scrubbing: the live video frame when one has been captured,
+ * otherwise a compact time badge. The frame is read from the passed [State] inside this leaf
+ * so only this composable recomposes when a new preview lands.
+ */
 @Composable
-private fun BoxScope.ScrubPreview(scrubTarget: State<Double?>) {
-    val state by SafariPlayerBridge.state.collectAsState()
+private fun BoxScope.ScrubPreview(scrubTarget: State<Double?>, previewFrame: State<Bitmap?>) {
     val previewText by remember {
         derivedStateOf { scrubTarget.value?.let { target -> formatClock(target) } }
     }
-    val durationText by remember {
-        derivedStateOf { "of " + formatClock(state.duration) }
-    }
     val previewTextValue = previewText ?: return
+    val previewBitmap = previewFrame.value
     Box(modifier = Modifier.align(Alignment.Center)) {
-        GlassPill {
-            Column(
-                modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+        if (previewBitmap != null) {
+            Box(
+                modifier =
+                    Modifier
+                        .width(208.dp)
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black)
+                        .border(1.dp, GlassBorder, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center,
             ) {
+                Image(
+                    bitmap = previewBitmap.asImageBitmap(),
+                    contentDescription = "Seek preview",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
                 Text(
                     text = previewTextValue,
                     color = Color.White,
-                    fontSize = 28.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.6f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
+            }
+        } else {
+            // Compact time badge until the first frame capture lands (replaces the old
+            // large time pill).
+            GlassPill {
                 Text(
-                    text = durationText,
-                    color = Color.White.copy(alpha = 0.7f),
-                    fontSize = 12.sp,
+                    text = previewTextValue,
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
                 )
             }
         }
@@ -986,6 +1061,8 @@ private const val AUTO_HIDE_DELAY_MS = 3_500L
 private const val SEEK_FEEDBACK_DURATION_MS = 750L
 private const val ORIENTATION_FEEDBACK_DURATION_MS = 1_200L
 private const val SCRUB_COMMAND_INTERVAL_MS = 80L
+private const val SCRUB_FRAME_CAPTURE_INTERVAL_MS = 320L
+private const val SCRUB_PREVIEW_MIN_TARGET_DELTA_S = 1.5
 private const val SEEK_STEP_SECONDS = 10.0
 private const val DISMISS_THRESHOLD = 180f
 

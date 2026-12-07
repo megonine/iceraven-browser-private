@@ -10,6 +10,7 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.storage.StorageManager
 import android.provider.Settings
@@ -359,6 +360,9 @@ abstract class BaseBrowserFragment :
     }
 
     private var safariPlayerOverlayView: ComposeView? = null
+    private var safariPlayerScrubCaptureInFlight = false
+    private val safariPlayerScrubCaptureWatchdog =
+        Runnable { safariPlayerScrubCaptureInFlight = false }
     private var safariPlayerSessionId: String? = null
 
     var customTabSessionId: String? = null
@@ -2432,6 +2436,7 @@ abstract class BaseBrowserFragment :
                             onToggleOrientation = {
                                 SafariPlayerOrientationController.toggle(activity)
                             },
+                            onCaptureFrame = ::captureSafariPlayerScrubFrame,
                         )
                     }
                 }
@@ -2450,6 +2455,8 @@ abstract class BaseBrowserFragment :
     /** Removes the Safari style fullscreen video player overlay and resets all transforms. */
     @VisibleForTesting
     internal fun hideSafariPlayerOverlay(restoreOrientation: Boolean = true) {
+        safariPlayerScrubCaptureInFlight = false
+        view?.removeCallbacks(safariPlayerScrubCaptureWatchdog)
         safariPlayerOverlayView?.let { overlay ->
             (overlay.parent as? ViewGroup)?.removeView(overlay)
         }
@@ -2468,6 +2475,81 @@ abstract class BaseBrowserFragment :
             engineView.translationX = 0f
             engineView.translationY = 0f
         }
+    }
+
+    /**
+     * Captures a small snapshot of the engine view for the fullscreen player's seek-bar
+     * preview. The bitmap is downscaled (and nearly black frames are rejected) before it
+     * reaches the overlay so a scrub only allocates a small preview bitmap. Only one capture
+     * is in flight at a time; a watchdog releases the latch if GeckoView never completes a
+     * capture (the request queue has a history of dropped results).
+     */
+    private fun captureSafariPlayerScrubFrame(onFinish: (Bitmap?) -> Unit) {
+        if (safariPlayerScrubCaptureInFlight) {
+            return
+        }
+        val engineView = _binding?.engineView ?: return
+        safariPlayerScrubCaptureInFlight = true
+        view?.postDelayed(safariPlayerScrubCaptureWatchdog, SCRUB_CAPTURE_TIMEOUT_MS)
+        engineView.captureThumbnail { bitmap ->
+            view?.removeCallbacks(safariPlayerScrubCaptureWatchdog)
+            safariPlayerScrubCaptureInFlight = false
+            onFinish(prepareSafariPlayerScrubPreview(bitmap))
+        }
+    }
+
+    private fun prepareSafariPlayerScrubPreview(bitmap: Bitmap?): Bitmap? {
+        if (bitmap == null) {
+            return null
+        }
+        return try {
+            val preview =
+                if (bitmap.width <= SCRUB_PREVIEW_CAPTURE_WIDTH_PX) {
+                    bitmap
+                } else {
+                    val scale = SCRUB_PREVIEW_CAPTURE_WIDTH_PX.toFloat() / bitmap.width
+                    val targetHeight = (bitmap.height * scale).toInt().coerceAtLeast(1)
+                    val scaled =
+                        Bitmap.createScaledBitmap(
+                            bitmap,
+                            SCRUB_PREVIEW_CAPTURE_WIDTH_PX,
+                            targetHeight,
+                            true,
+                        )
+                    bitmap.recycle()
+                    scaled
+                }
+            if (isMostlyBlack(preview)) {
+                preview.recycle()
+                null
+            } else {
+                preview
+            }
+        } catch (_: Throwable) {
+            // A failed scale must never crash the browser (this runs from a GeckoResult
+            // callback); just fall back to the compact time badge.
+            null
+        }
+    }
+
+    private fun isMostlyBlack(bitmap: Bitmap): Boolean {
+        val stepX = (bitmap.width / 8).coerceAtLeast(1)
+        val stepY = (bitmap.height / 8).coerceAtLeast(1)
+        var samples = 0
+        var luminanceSum = 0L
+        var x = 0
+        while (x < bitmap.width) {
+            var y = 0
+            while (y < bitmap.height) {
+                val pixel = bitmap.getPixel(x, y)
+                luminanceSum +=
+                    ((pixel shr 16 and 0xFF) + (pixel shr 8 and 0xFF) + (pixel and 0xFF)) / 3
+                samples++
+                y += stepY
+            }
+            x += stepX
+        }
+        return samples > 0 && luminanceSum / samples < 8
     }
 
     private fun applySafariPlayerTransform(scale: Float, offsetY: Float) {
@@ -2630,6 +2712,8 @@ abstract class BaseBrowserFragment :
         private const val REQUEST_CODE_APP_PERMISSIONS = 3
         private const val LAST_SAVED_GENERATED_PASSWORD = "last_saved_generated_password"
         private const val SAFARI_PLAYER_TRANSFORM_SETTLE_MS = 220L
+        private const val SCRUB_PREVIEW_CAPTURE_WIDTH_PX = 480
+        private const val SCRUB_CAPTURE_TIMEOUT_MS = 1_500L
     }
 
     override fun onAccessibilityStateChanged(enabled: Boolean) {
