@@ -158,17 +158,21 @@ jobs:
       - name: Generate baseline profile on managed device
         if: steps.profile_check.outputs.skip != 'true'
         env:
-          GRADLE_OPTS: -Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=4g -Xms1g -Xmx7g -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dev/stderr"
+          GRADLE_OPTS: -Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=2g -Xms1g -Xmx5g -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dev/stderr"
         run: |
-          /usr/bin/time -v ./gradlew :benchmark:pixel6Api34BenchmarkAndroidTest \
+          # 2 iterations: a first reset/compile plus one capture is enough to emit a valid
+          # (lower quality) profile, and keeps the whole run short. The previous attempt
+          # was aborted externally (status -1) mid-iterations-4, not by an assertion.
+          /usr/bin/time -v ./gradlew :benchmark:pixel6Api34AospBenchmarkAndroidTest \
             -PversionName=1.0.0 \
             -Pandroid.testInstrumentationRunnerArguments.class=org.mozilla.fenix.benchmark.baselineprofile.StartupOnlyBaselineProfileGenerator \
-            -Pandroid.testInstrumentationRunnerArguments.baselineProfileMaxIterations=10 \
+            -Pandroid.testInstrumentationRunnerArguments.baselineProfileMaxIterations=2 \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
-            -Pandroid.experimental.testOptions.managedDevices.setupTimeoutMinutes=60 \
+            -Pandroid.experimental.testOptions.managedDevices.emulator.showKernelLogging=true \
+            -Pandroid.experimental.testOptions.managedDevices.setupTimeoutMinutes=30 \
             -Pandroid.experimental.testOptions.managedDevices.maxConcurrentDevices=1 \
-            -Pandroid.experimental.testOptions.managedDevices.installApkTimeout=600 \
-            --max-workers=2 \
+            -Pandroid.experimental.testOptions.installApkTimeout=600 \
+            --max-workers=1 \
             --build-cache --stacktrace --no-daemon
 
       - name: List generated baseline profile files
@@ -202,6 +206,27 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Build benchmark APKs (fallback for out-of-band profile generation)
+        if: always() && steps.profile_check.outputs.skip != 'true'
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=2g -Xms1g -Xmx5g -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dev/stderr"
+        run: |
+          # Non-minified, non-debuggable benchmark-variant APKs (all ABIs): inputs for running
+          # the profile generators on a physical/rooted device if the managed device fails.
+          /usr/bin/time -v ./gradlew :app:assembleBenchmark :benchmark:assembleBenchmark \
+            -PversionName=1.0.0 --build-cache --stacktrace --no-daemon
+
+      - name: Upload benchmark APKs (fallback artifacts)
+        if: always() && steps.profile_check.outputs.skip != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: iceraven-safari-benchmark-apks
+          path: |
+            gradle/build/app/outputs/apk/benchmark/*.apk
+            gradle/build/benchmark/outputs/apk/benchmark/*.apk
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Upload GMD test results
         if: always()
         uses: actions/upload-artifact@v7
@@ -210,7 +235,9 @@ jobs:
           path: |
             gradle/build/benchmark/outputs/managed_device_android_test_additional_output/**
             gradle/build/benchmark/outputs/androidTest-results/**
+            gradle/build/benchmark/outputs/managed_device_android_test_additional_output/**
             gradle/build/benchmark/reports/androidTests/**
+            gradle/build/benchmark/**/*.log
           if-no-files-found: warn
           retention-days: 14
 

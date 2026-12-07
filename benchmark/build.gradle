@@ -39,6 +39,18 @@ android {
                     apiLevel = 34
                     systemImageSource = "google"
                 }
+                // Baseline profile generation runs on the headless ATD image: no Google
+                // Play services / SystemUI / launcher background work, so the ART profile
+                // capture is faster and far less memory-pressured than on google_apis
+                // (which aborted mid-test in run 47717742703).
+                pixel6Api34Aosp {
+                    device = "Pixel 6"
+                    apiLevel = 34
+                    systemImageSource = "aosp-atd"
+                    // Explicit so AGP does not fall back to NDK translation when the
+                    // default for the tested ABI changes (AGP 10 defaults to arm64-v8a).
+                    testedAbi = "x86_64"
+                }
             }
         }
     }
