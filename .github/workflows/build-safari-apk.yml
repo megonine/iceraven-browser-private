@@ -18,11 +18,6 @@ on:
 permissions:
   contents: read
 
-# A new push supersedes an in-flight run so we do not pay for stale builds.
-concurrency:
-  group: build-safari-apk-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
     name: Build forkDebug APK
