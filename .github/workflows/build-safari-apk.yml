@@ -26,6 +26,8 @@ concurrency:
 jobs:
   build:
     name: Build forkDebug APK
+    # Manual (dispatch) runs build only the release APK so the run stays short.
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -103,6 +105,8 @@ jobs:
 
   build-benchmark:
     name: Generate baseline profile (Gradle Managed Device)
+    # Manual (dispatch) runs skip profile generation; the profile is committed already.
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
